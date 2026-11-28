@@ -92,6 +92,9 @@ else {
 <?php elseif ($_GET['view'] == "actionhistory"): ?>
 <?php include ("admin/actionhistory.php"); ?>
 
+<?php elseif ($_GET['view'] == "deployprogress"): ?>
+<?php include ("admin/deployprogress.php"); ?>
+
 <?php elseif ($_GET['view'] == "cgroups"): ?>
 <?php include ("admin/cgroups.php"); ?>
 

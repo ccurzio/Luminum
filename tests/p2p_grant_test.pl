@@ -590,6 +590,11 @@ check("reroute: the failed grant's peers are excluded",
     ref($rr1data) eq "HASH" && ref($rr1data->{exclude_sources}) eq "ARRAY"
     && (join(",", sort { $a <=> $b } @{ $rr1data->{exclude_sources} })) eq "60,61",
     (ref($rr1data) eq "HASH" && ref($rr1data->{exclude_sources}) eq "ARRAY") ? join(",", @{ $rr1data->{exclude_sources} }) : "no exclude");
+# The replacement records the root deploy's QID (the failed grant's aid) as
+# "parent" so the action history groups the chain under the original.
+check("reroute: the replacement records the root deploy's QID as parent",
+    ref($rr1data) eq "HASH" && defined $rr1data->{parent} && $rr1data->{parent} eq "cmd-rr1",
+    ref($rr1data) eq "HASH" ? "parent=" . ($rr1data->{parent} // "undef") : "no data");
 
 # Accumulated exclusion: the re-routed grant (aid = Q1) fails against a
 # different peer; the set merges the parent's [60, 61] with this grant's [62].
@@ -608,6 +613,11 @@ check("reroute: the exclusion set accumulates across the re-route chain",
     $rr2 == 1 && ref($rr2data) eq "HASH" && ref($rr2data->{exclude_sources}) eq "ARRAY"
     && (join(",", sort { $a <=> $b } @{ $rr2data->{exclude_sources} })) eq "60,61,62",
     (ref($rr2data) eq "HASH" && ref($rr2data->{exclude_sources}) eq "ARRAY") ? join(",", @{ $rr2data->{exclude_sources} }) : "no exclude");
+# The root QID propagates through the chain: the second re-route still names
+# the original deploy (cmd-rr1), not the first re-route ($q1).
+check("reroute: the root QID propagates through the chain (not the parent re-route)",
+    $rr2 == 1 && ref($rr2data) eq "HASH" && defined $rr2data->{parent} && $rr2data->{parent} eq "cmd-rr1",
+    ref($rr2data) eq "HASH" ? "parent=" . ($rr2data->{parent} // "undef") : "no data");
 
 # A server-only grant is not re-routed (it would only mint another server-only
 # grant that fails the same way).

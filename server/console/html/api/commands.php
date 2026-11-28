@@ -49,7 +49,7 @@ if (!is_array($body)) {
 }
 
 $action = $body['action'] ?? '';
-if ($action !== 'setgroups' && $action !== 'query') {
+if ($action !== 'setgroups' && $action !== 'query' && $action !== 'deploy') {
 	json_error('Unknown action: ' . $action, 400);
 }
 
@@ -61,6 +61,68 @@ if (!is_string($sid) || $sid === '') {
 	json_error('Server ID is not configured', 500);
 }
 $eg_sid = mysqli_real_escape_string($db, $sid);
+
+// Deploy (docs/p2p.md 5, 7.1): a single-endpoint package deployment. The
+// console is a thin producer - it validates the target and the package, then
+// enqueues one PENDING outbox row; the broker's MQTT worker does the rest
+// (source selection, grant minting, publish, and the seed-path push). A
+// multi-select in the console fans out to one row per UID (the grant names
+// the requester UID and the target's OS, so the worker requires one endpoint
+// per command). The grant's aid defaults to the QID, so the progress rows
+// and the token are keyed by the command's QID - the action history joins on
+// it.
+if ($action === 'deploy') {
+	// Per-UID target that exists and is not deactivated (a deactivated
+	// endpoint is offline and can never check in again, so it cannot
+	// receive a deploy).
+	$uid = luminum_validate_target($body['target'] ?? null);
+	if ($uid === null) {
+		json_error('Invalid target: must be a numeric client ID', 400);
+	}
+	$result = api_query($db, "select ID,CSTATE,OSPLATFORM from STATUS where ID = '$uid'", 'CLIENTS');
+	$client = mysqli_fetch_assoc($result);
+	if ($client === null) {
+		json_error('No such client: ' . $uid, 404);
+	}
+	if ($client['CSTATE'] === 'DEACT') {
+		json_error('Client ' . $uid . ' is deactivated', 400);
+	}
+	$os = $client['OSPLATFORM'];
+
+	// The package to deploy: it must exist and carry files for the target's
+	// OS. A package with no files for the OS would mint an empty grant and
+	// the worker would expire the command, so reject it here with a message
+	// the operator can act on.
+	$pkgid = luminum_validate_pkgid($body['pkgid'] ?? null);
+	if ($pkgid === null) {
+		json_error('Invalid pkgid: must be a positive integer package ID', 400);
+	}
+	$result = api_query($db, "select ID,NAME from PACKAGES where ID = '$pkgid'", 'CONTENT');
+	$pkg = mysqli_fetch_assoc($result);
+	if ($pkg === null) {
+		json_error('No such package: ' . $pkgid, 404);
+	}
+	$eg_os = mysqli_real_escape_string($db, $os);
+	$result = api_query($db, "select count(*) as N from PKGFILES where PKGID = '$pkgid' and OS = '$eg_os'", 'CONTENT');
+	$frow = mysqli_fetch_assoc($result);
+	if ((int)$frow['N'] === 0) {
+		json_error("Package " . $pkgid . " has no files for " . $os, 400);
+	}
+
+	$qid = luminum_uuid4();
+	$eg_data = mysqli_real_escape_string($db, luminum_deploy_command_data($pkgid));
+	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ('$eg_sid','$uid','core','deploy','$eg_data','$qid','PENDING',now())", 'CLIENTS');
+
+	json_out([
+		'ok' => true,
+		'command' => (int)mysqli_insert_id($db),
+		'target' => $uid,
+		'action' => 'deploy',
+		'pkgid' => $pkgid,
+		'package' => $pkg['NAME'],
+		'qid' => $qid,
+	]);
+}
 
 if ($action === 'setgroups') {
 	// Per-UID target that exists and is not deactivated.

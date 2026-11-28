@@ -78,6 +78,22 @@ ok('command_data: full replacement list shape',
 	luminum_command_data(['web', 'db']) === '{"groups":["web","db"]}');
 ok('command_data: empty list', luminum_command_data([]) === '{"groups":[]}');
 
+// --- luminum_validate_pkgid -------------------------------------------------
+ok('pkgid: valid int', luminum_validate_pkgid(5) === 5);
+ok('pkgid: numeric string normalized to int', luminum_validate_pkgid('42') === 42);
+ok('pkgid: rejects null', luminum_validate_pkgid(null) === null);
+ok('pkgid: rejects non-numeric string', luminum_validate_pkgid('abc') === null);
+ok('pkgid: rejects mixed', luminum_validate_pkgid('12a') === null);
+ok('pkgid: rejects negative', luminum_validate_pkgid(-1) === null);
+ok('pkgid: rejects zero', luminum_validate_pkgid(0) === null);
+ok('pkgid: rejects float', luminum_validate_pkgid(5.5) === null);
+ok('pkgid: rejects empty string', luminum_validate_pkgid('') === null);
+ok('pkgid: rejects over-long IDs', luminum_validate_pkgid('12345678901') === null);
+
+// --- luminum_deploy_command_data --------------------------------------------
+ok('deploy data: pkgid shape', luminum_deploy_command_data(5) === '{"pkgid":5}');
+ok('deploy data: a large pkgid', luminum_deploy_command_data(123456) === '{"pkgid":123456}');
+
 // --- luminum_uuid4 ----------------------------------------------------------
 $qid = luminum_uuid4();
 ok('uuid4: matches the envelope id format',

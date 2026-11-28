@@ -205,6 +205,120 @@ function cstatusDeregister() {
 	});
 }
 
+// Deploy the selected endpoints (docs/p2p.md 6): a dialog names the package
+// to deploy, then each selected UID is queued for the broker's MQTT worker
+// (one outbox row per endpoint - the grant names the requester UID and the
+// target's OS, so deploys are single-endpoint), which mints the grant,
+// selects sources, publishes, and (seed path) pushes the files. A failed
+// peer grant triggers a broker re-route (a separate command the worker
+// enqueues on its own), which the action history groups under the original.
+// The package list comes from /api/packages.php; the dialog reuses the
+// console's forced-focus overlay (the #overlay markup), injecting the
+// package select into the message (LuminumOverlay.show sets textContent,
+// which cannot carry a control).
+function cstatusDeploy() {
+	var uids = [];
+	for (var k in cstatusState.selected) {
+		if (cstatusState.selected[k]) { uids.push(k); }
+	}
+	if (uids.length === 0) { return; }
+	var overlay = document.getElementById('overlay');
+	if (!overlay) { return; }
+	var msg = document.getElementById('overlay-message');
+	var box = document.getElementById('overlay-buttons');
+	document.getElementById('overlay-title').textContent =
+		uids.length > 1 ? 'Deploy to ' + uids.length + ' Endpoints' : 'Deploy to Endpoint';
+	msg.innerHTML = '<p style="margin: 0;">Loading packages...</p>';
+	box.innerHTML = '';
+	overlay.style.display = 'block';
+
+	var goBtn = null;
+	function addButtons(enabled) {
+		box.innerHTML = '';
+		var cancel = document.createElement('button');
+		cancel.className = 'formgo';
+		cancel.textContent = 'Cancel';
+		cancel.addEventListener('click', function () { overlay.style.display = 'none'; });
+		box.appendChild(cancel);
+		goBtn = document.createElement('button');
+		goBtn.className = 'formgo';
+		goBtn.style.marginLeft = '10px';
+		goBtn.textContent = 'Deploy';
+		if (!enabled) { goBtn.disabled = true; }
+		goBtn.addEventListener('click', function () { cstatusDeployConfirm(uids, goBtn); });
+		box.appendChild(goBtn);
+	}
+
+	fetch('/api/packages.php', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+		.then(function (r) { return r.json(); })
+		.then(function (data) {
+			var pkgs = data.packages || [];
+			if (pkgs.length === 0) {
+				msg.innerHTML = '<p style="margin: 0; color: #cf1104;">No packages are available to deploy.</p>';
+				addButtons(false);
+				return;
+			}
+			var html = '<p style="margin: 0 0 10px 0;">Select the package to deploy to the ' +
+				(uids.length > 1 ? uids.length + ' endpoints' : 'endpoint') + ':</p>';
+			html += '<select id="deploypkg" style="font-size: 15px; height: 30px; width: 100%;">';
+			pkgs.forEach(function (p) {
+				var os = (p.os || []).join(', ');
+				var label = p.name + (os ? ' (' + os + ')' : '');
+				html += '<option value="' + p.id + '">' + LuminumTable.escapeHTML(label) + '</option>';
+			});
+			html += '</select>';
+			msg.innerHTML = html;
+			addButtons(true);
+		})
+		.catch(function () {
+			msg.innerHTML = '<p style="margin: 0; color: #cf1104;">Could not load the package list.</p>';
+			addButtons(false);
+		});
+}
+
+// Confirm the deploy dialog: queue one deploy command per selected UID (the
+// fan-out the single-endpoint grant requires), then clear the selection and
+// refresh the table. A per-UID failure (e.g. the package has no files for
+// that endpoint's OS) is counted and reported; the rest still queue.
+function cstatusDeployConfirm(uids, goBtn) {
+	var sel = document.getElementById('deploypkg');
+	var pkgid = sel ? parseInt(sel.value, 10) : NaN;
+	if (!(pkgid > 0)) { return; }
+	if (goBtn) { goBtn.disabled = true; goBtn.textContent = 'Deploying...'; }
+	var overlay = document.getElementById('overlay');
+	var meta = document.querySelector('meta[name="csrf-token"]');
+	var pending = uids.length;
+	var failed = 0;
+	uids.forEach(function (uid) {
+		fetch('/api/commands.php', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'X-CSRF-Token': meta ? meta.content : ''
+			},
+			body: JSON.stringify({ target: uid, action: 'deploy', pkgid: pkgid })
+		}).then(function (resp) {
+			return resp.json().then(function (data) {
+				if (!resp.ok || !data.ok) { failed++; }
+			});
+		}).catch(function () { failed++; }).then(function () {
+			pending--;
+			if (pending > 0) { return; }
+			if (overlay) { overlay.style.display = 'none'; }
+			uids.forEach(function (u) { delete cstatusState.selected[u]; });
+			if (failed > 0) {
+				LuminumOverlay.show({
+					title: 'Deploy',
+					message: failed + ' of ' + uids.length + ' endpoint(s) could not be queued for deploy.',
+					buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
+				});
+			}
+			cstatusApply();
+			if (cstatusPoll) { cstatusPoll.refresh(); }
+		});
+	});
+}
+
 // The filter tables' percentages and counts reflect the rows currently
 // visible in the table (after every filter), not the full client list: a
 // client hidden by the time filter contributes to neither.
@@ -395,6 +509,13 @@ document.getElementById('selectall').addEventListener('change', function (e) {
 var deregisterBtn = document.getElementById('deregister');
 if (deregisterBtn) {
 	deregisterBtn.addEventListener('click', cstatusDeregister);
+}
+
+// Deploy Action (rendered for all roles; the API enforces the same CSRF gate
+// as the other command writes).
+var deployBtn = document.getElementById('deploy');
+if (deployBtn) {
+	deployBtn.addEventListener('click', cstatusDeploy);
 }
 
 document.getElementById('cstatusfilter').addEventListener('input', function (e) {

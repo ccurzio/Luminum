@@ -36,6 +36,26 @@ function luminum_command_data($groups) {
 	return json_encode(['groups' => array_values($groups)]);
 }
 
+// A deploy package ID: a positive integer (the JSON body may carry it as a
+// number or a numeric string). Returns the normalized int, or null when the
+// value is not a valid package ID.
+function luminum_validate_pkgid($pkgid) {
+	if (is_string($pkgid) && preg_match('/^[0-9]{1,10}$/', $pkgid)) { $pkgid = (int)$pkgid; }
+	if (!is_int($pkgid) || $pkgid < 1) { return null; }
+	return $pkgid;
+}
+
+// The DATA column payload for a deploy command (docs/p2p.md 5, 7.1): the
+// package to deploy. The grant's aid defaults to the command's QID (the
+// worker fills it in), so the progress rows (P2PTRANSFERS.AID) and the token
+// (P2PTOKENS.AID) are keyed by the command's QID - the action history joins
+// on it. A re-route's DATA additionally carries exclude_sources (the failed
+// grant's peers) and parent (the root deploy's QID, so the history groups
+// the chain under the original).
+function luminum_deploy_command_data($pkgid) {
+	return json_encode(['pkgid' => $pkgid]);
+}
+
 // The CONTENT.SENSORS (type, script) column pair for a client platform
 // value (STATUS.OSPLATFORM, case-insensitive). Returns null for platforms
 // no sensor script can target.

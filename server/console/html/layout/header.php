@@ -153,6 +153,7 @@ $ienabled = $invinfo["CVAL"];
 					<div class="submenu-content">
 						<a href="/index.php?view=actions">Scheduled Actions</a>
 						<a href="/index.php?view=actionhistory">Action History</a>
+						<a href="/index.php?view=deployprogress">Deploy Status</a>
 					</div>
 				</div>
 				<div class="submenu">

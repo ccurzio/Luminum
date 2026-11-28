@@ -560,16 +560,27 @@ sub reroute {
 	# Accumulate the exclusion set: the sources of every grant in this
 	# deploy's re-route chain. The parent command (by QID = the failed grant's
 	# aid) carries the exclusion set inherited from the previous re-route, if
-	# any; the failed grant's own peers are added to it.
+	# any; the failed grant's own peers are added to it. The parent's "parent"
+	# field (the root deploy's QID, set by an earlier re-route) is propagated
+	# so the action history groups the whole chain under the original.
 	my %excl = map { 0 + ($_->{uid} // 0) => 1 } @peers;
+	my $root = (defined $aid && length $aid) ? $aid : undef;
 	if (defined $aid && length $aid) {
 		my $csth = $dbh->prepare("select DATA from COMMANDS where QID = ?");
 		$csth->execute($aid);
 		my ($parent_data) = $csth->fetchrow_array();
 		if (defined $parent_data && length $parent_data) {
 			my $phash = eval { JSON::PP->new->utf8->decode($parent_data) };
-			if (ref($phash) eq "HASH" && ref($phash->{exclude_sources}) eq "ARRAY") {
-				%excl = (%excl, map { 0 + $_ => 1 } @{ $phash->{exclude_sources} });
+			if (ref($phash) eq "HASH") {
+				if (ref($phash->{exclude_sources}) eq "ARRAY") {
+					%excl = (%excl, map { 0 + $_ => 1 } @{ $phash->{exclude_sources} });
+				}
+				# Propagate the root: the parent's "parent" is the root when
+				# the parent is itself a re-route; otherwise the parent (by
+				# QID = the failed grant's aid) is the root.
+				if (defined $phash->{parent} && length $phash->{parent}) {
+					$root = $phash->{parent};
+				}
 			}
 		}
 	}
@@ -577,20 +588,23 @@ sub reroute {
 
 	# A fresh deploy command for the same target. A new QID (the client
 	# deduplicates by message id, so a re-route must not reuse the failed
-	# command's id); the same pkgid; the accumulated exclusion set. The grant's
-	# aid defaults to this QID, so the replacement's progress rows are tracked
-	# under their own action id.
+	# command's id); the same pkgid; the accumulated exclusion set; and the
+	# root deploy's QID (so the action history groups the chain under the
+	# original). The grant's aid defaults to this QID, so the replacement's
+	# progress rows are tracked under their own action id.
 	my $new_qid = Luminum::Protocol::new_uuid4();
-	my $new_data = JSON::PP->new->utf8->canonical->encode({ pkgid => 0 + $pkgid, exclude_sources => \@exclude });
+	my %new_data = (pkgid => 0 + $pkgid, exclude_sources => \@exclude);
+	$new_data{parent} = $root if defined $root && length $root;
+	my $new_data_json = JSON::PP->new->utf8->canonical->encode(\%new_data);
 	unless ($dbh->do(
 		"insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values (?,?,?,?,?,?,?,now())",
-		undef, $sid, $requid, "core", "deploy", $new_data, $new_qid, "PENDING"
+		undef, $sid, $requid, "core", "deploy", $new_data_json, $new_qid, "PENDING"
 	)) {
 		$log->("p2p: re-route for UID $uid failed to enqueue a deploy command: " . $dbh->errstr);
 		return (0, "enqueue failed");
 	}
 	$log->("p2p: re-routed deploy for UID $uid (package $pkgid): excluded source(s) ["
-		. join(", ", @exclude) . "]; new command $new_qid");
+		. join(", ", @exclude) . "]; new command $new_qid" . (defined $root ? " (root $root)" : ""));
 	return (1, $new_qid);
 }
 

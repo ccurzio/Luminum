@@ -723,9 +723,9 @@ check "console: content sets Sensors column counts the set's sensors via CSET" \
     $(grep -qF "\"${CSET_ID}E\" style=\"background-color: #494a69; font-weight: normal;\">$csensors</td>" "$RUN/csets.html" 2>/dev/null; echo $?) \
     "expected: $csensors"
 
-# The Scheduled Actions and Action History tables are still row-less stubs,
-# but their headers carry the same displayed-of-total + selection structure
-# so no markup change is needed when the rows land.
+# The Scheduled Actions table is still a row-less stub, but its header carries
+# the same displayed-of-total + selection structure so no markup change is
+# needed when the rows land.
 code=$(curl -k -s -o "$RUN/actions.html" -w '%{http_code}' -b "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/index.php?view=actions")
 check "console: scheduled actions list renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
@@ -743,9 +743,16 @@ check "console: action history top row is displayed of total Items with an empty
     $(grep -q 'id="viscount"' "$RUN/actionhistory.html" 2>/dev/null \
         && grep -q 'id="totcount"' "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF 'Items <span id="selcount"></span>' "$RUN/actionhistory.html" 2>/dev/null; echo $?)
+# The Action History table is wired to /api/actionhistory.php (docs/p2p.md 6):
+# the rows are rendered client-side by LuminumTable from the polled JSON, and
+# the text filter drives the displayed-of-total counter through the page's
+# apply (filterRows + the viscount update), not the stub's attachTextFilter.
 check "console: action history displayed count tracks the text filter" \
-    $(grep -qF "attachTextFilter('actionhistoryfilter', function (visible)" "$RUN/actionhistory.html" 2>/dev/null \
-        && grep -qF "document.getElementById('viscount').textContent = visible" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
+    $(grep -qF "document.getElementById('actionhistoryfilter').addEventListener('input'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "document.getElementById('viscount').textContent = visible.length" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
+check "console: action history renders its header and body via LuminumTable" \
+    $(grep -qF "LuminumTable.headerHTML(ahConfig)" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "LuminumTable.render(ahTableEl, ahConfig" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
 
 # The User Accounts list carries the same displayed-of-total + selection
 # counters as the other console tables.

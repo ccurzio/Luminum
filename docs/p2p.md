@@ -632,7 +632,32 @@ New client config DB values: none (certificates are files: `config/client.crt`,
 Each phase is independently verifiable; Phases 3–5 give a working (server-seeded)
 deploy before any peer-to-peer traffic exists.
 
-**Status (2026-11-28): Phases 0–5 are complete.** Phase 5 (broker P2P)
+**Status (2026-11-28): Phases 0–6 are complete.** Phase 6 (console deploy
+wiring) landed as: the console's deploy producer (`api/commands.php` deploy
+branch — validates the target exists and is not deactivated, the package exists
+and carries files for the target's OS, then enqueues one PENDING outbox row per
+selected UID with `DATA = {"pkgid": N}` and a fresh QID; the grant's aid
+defaults to the QID, so the progress rows and the token are keyed by the
+command's QID), the packages listing API (`api/packages.php` — the catalog with
+each package's deployable OSes from the distinct `PKGFILES.OS` values), the
+deploy dialog in the Client Status page (the "Deploy Action" button opens the
+console's forced-focus overlay with a package select, then queues one deploy
+command per selected UID — the fan-out the single-endpoint grant requires), the
+live Deploy Status page (`admin/deployprogress.php` + `api/deployprogress.php`
+— one row per (deploy, file) from `P2PTRANSFERS`, polled every second while a
+deploy is in flight, with STATE, a RECEIVED/TOTAL progress bar, the current
+source (SRCUID, 0 = the server), and ERR), and the action history wiring
+(`admin/actionhistory.php` + `api/actionhistory.php` — one row per root deploy,
+with a re-route chain grouped under the original via the `DATA.parent` the
+broker's `reroute` now records, the overall transfer status derived from the
+per-endpoint `P2PTRANSFERS` rows (the most recent attempt per file wins, closed
+to DONE/FAILED/TIMEDOUT), the re-route count, the serving source, and the
+start/end/last-modification dates). The broker's `reroute` gained the `parent`
+field (the root deploy's QID, propagated through the chain) so the action
+history groups the chain under the original. Verified by
+`tests/console_deploy_test.sh` (the deploy gates, the packages API, the
+progress API, and the action history API including the re-route grouping) and
+the regression suite. Phase 5 (broker P2P)
 landed as: source selection (`Luminum::P2P::select_sources` — a candidate is an
 endpoint holding every file in the package's list for the OS (`PKGHOLDERS`),
 live (`CSTATE` OK, not `MISSING`), P2P-capable (`STATUS.P2P`), and not the
