@@ -215,6 +215,22 @@ check("fresh install: CONTENT.PKGHOLDERS created", table_exists("CONTENT", "PKGH
 check("fresh install: CLIENTS.P2PTOKENS created", table_exists("CLIENTS", "P2PTOKENS"));
 check("fresh install: CLIENTS.P2PTRANSFERS created", table_exists("CLIENTS", "P2PTRANSFERS"));
 
+# 3. P2PTOKENS predates the AID column (a Phase 1 install) -> the Phase 5
+#    migration adds it. Simulate by dropping the column the fresh install
+#    just created, then re-running the installer.
+#
+$out = `$cli -S $sock -u root -ptestrootpw -e "ALTER TABLE CLIENTS.P2PTOKENS DROP COLUMN AID" 2>&1`;
+check("P2PTOKENS.AID dropped to simulate a pre-Phase-5 install", $? == 0, $out);
+skip_all("could not drop P2PTOKENS.AID: $out") unless $? == 0;
+
+($rc, $o) = run_setup("$tmp/root3", "lumpp3");
+check("AID migration: install succeeds", $rc == 0, $o);
+check("AID migration: AID column added is logged",
+    $o =~ /CLIENTS\.P2PTOKENS: added missing column AID/, $o);
+check("AID migration: AID column present",
+    column_type("CLIENTS", "P2PTOKENS", "AID") eq "char(36)",
+    "type=[" . column_type("CLIENTS", "P2PTOKENS", "AID") . "]");
+
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";
 if ($FAILURES) {

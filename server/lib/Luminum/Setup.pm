@@ -330,6 +330,9 @@ sub run {
 	unless (migrate_clients_status($dbh, $log)) {
 		return $fail->("CLIENTS.STATUS migration failed");
 		}
+	unless (migrate_p2p_tokens($dbh, $log)) {
+		return $fail->("CLIENTS.P2PTOKENS migration failed");
+		}
 	unless (migrate_commands($dbh, $log)) {
 		return $fail->("CLIENTS.COMMANDS migration failed");
 		}
@@ -1299,6 +1302,26 @@ sub migrate_clients_status {
 	my $rc = eval { $dbh->do("alter table CLIENTS.STATUS add P2P tinyint(1) NOT NULL DEFAULT 0"); 1 };
 	unless ($rc) { $log->("  CLIENTS.STATUS migration failed for P2P: $@"); return 0; }
 	$log->("  CLIENTS.STATUS: added missing column P2P");
+	return 1;
+	}
+
+# P2PTOKENS.AID (the deploy command's action id, docs/p2p.md 7.5, Phase 5)
+# was added after the first P2P installs: the terminal transfer report names
+# only the token, so the broker resolves the aid from here to close the
+# matching P2PTRANSFERS rows. Pre-existing rows default to an empty string -
+# the token is a separate UUID from the command QID, so the aid cannot be
+# recovered for them; a row whose aid is empty simply never has its in-flight
+# progress closed by a terminal report, which is harmless (the sweep times
+# the row out).
+#
+sub migrate_p2p_tokens {
+	my ($dbh, $log) = @_;
+	my ($have) = map { $_->[0] }
+		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'P2PTOKENS' and COLUMN_NAME = 'AID'}) || [] };
+	return 1 if defined $have; # column already present: nothing to do
+	my $rc = eval { $dbh->do("alter table CLIENTS.P2PTOKENS add AID char(36) NOT NULL DEFAULT ''"); 1 };
+	unless ($rc) { $log->("  CLIENTS.P2PTOKENS migration failed for AID: $@"); return 0; }
+	$log->("  CLIENTS.P2PTOKENS: added missing column AID");
 	return 1;
 	}
 

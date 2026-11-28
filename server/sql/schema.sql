@@ -598,13 +598,17 @@ CREATE TABLE IF NOT EXISTS `DEREGS` (
 -- deploy command; the requester presents it to the first source in the list
 -- and may walk the list with the same token. The broker marks the row USED
 -- on the terminal report (completion or an exhausted walk) and sweeps
--- expired unused rows.
+-- expired unused rows. AID is the deploy command's action id (the grant's
+-- aid, the outbox QID): the terminal report names only the token, so the
+-- broker resolves the aid from here to close the matching P2PTRANSFERS rows
+-- (docs/p2p.md 7.5, Phase 5).
 --
 
 CREATE TABLE IF NOT EXISTS `P2PTOKENS` (
   `TOKEN` char(36) NOT NULL,
   `PKGID` int(20) NOT NULL,
   `REQUID` int(20) NOT NULL,
+  `AID` char(36) NOT NULL,
   `SOURCES` tinytext NOT NULL,
   `EXPIRES` datetime NOT NULL,
   `USED` datetime DEFAULT NULL,

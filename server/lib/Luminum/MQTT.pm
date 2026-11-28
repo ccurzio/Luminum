@@ -323,7 +323,7 @@ sub _checkin_secs {
 # clears the flag again, so a recovered client returns to the live list on
 # its own. Runs once at worker startup and then hourly.
 sub _sweep_missing {
-	my ($db, $sysdb, $log) = @_;
+	my ($db, $contentdb, $sysdb, $log) = @_;
 	my $sysdbh = eval { _dbh($sysdb) };
 	return if $@;
 	my @row = eval { $sysdbh->selectrow_array("select CVAL from CONFIG where CKEY = 'MISSINGAFTER'") };
@@ -331,6 +331,11 @@ sub _sweep_missing {
 	my $days = $row[0];
 	return unless defined $days && $days =~ /^[0-9]+$/ && $days > 0;
 	my $dbh = _dbh($db);
+	# Capture the clients about to be marked missing: their P2P holdings are
+	# removed (a missing endpoint is no longer a source, docs/p2p.md 7.3).
+	my $pre = $dbh->prepare("select ID from STATUS where MISSING = 0 and CSTATE != 'DEACT' and LASTSEEN is not null and LASTSEEN < date_sub(now(), interval $days day)");
+	$pre->execute();
+	my @missing_uids = map { 0 + $_->[0] } @{ $pre->fetchall_arrayref() || [] };
 	my $n = $dbh->do("update STATUS set MISSING = 1 where MISSING = 0 and CSTATE != 'DEACT' and LASTSEEN is not null and LASTSEEN < date_sub(now(), interval $days day)")
 		or do { $log->("missing: sweep update failed: " . $dbh->errstr); return; };
 	# DBI reports affected-row counts in scientific notation ("0E0", "3E0"),
@@ -339,25 +344,92 @@ sub _sweep_missing {
 	$n = 0 + $n;
 	if ($n > 0) {
 		$log->("missing: marked $n client(s) missing (no check-in for $days day(s))");
+		if (@missing_uids) {
+			my $cdbh = eval { _dbh($contentdb) };
+			if ($cdbh) {
+				my $in = join(",", ("?",) x scalar(@missing_uids));
+				eval { $cdbh->do("delete from PKGHOLDERS where UID in ($in)", undef, @missing_uids); };
+			}
+		}
+	}
+}
+
+# P2P bookkeeping sweep (docs/p2p.md 7.3, 7.5). Runs every 60 s (the token
+# lifetime is 5 minutes, so this is frequent enough to prune expired grants
+# promptly). Three parts:
+#   - expired unused grants are deleted;
+#   - used grants are retained briefly for audit, then pruned (1 hour);
+#   - stale in-flight progress rows (no report for 5 minutes - the grant
+#     lifetime - or the deploy command past its deadline) are marked TIMEDOUT.
+sub _sweep_p2p {
+	my ($db, $log) = @_;
+	my $dbh = _dbh($db);
+	my $n1 = 0 + ($dbh->do("delete from P2PTOKENS where EXPIRES < now() and USED is null") // 0);
+	my $n2 = 0 + ($dbh->do("delete from P2PTOKENS where USED is not null and USED < date_sub(now(), interval 1 hour)") // 0);
+	my $n3 = 0;
+	my $rc3 = eval {
+		$n3 = 0 + ($dbh->do(qq{
+			update P2PTRANSFERS
+			set STATE = 'TIMEDOUT', TS = now()
+			where STATE in ('FETCHING','VERIFYING')
+			  and (
+			    TS < date_sub(now(), interval 300 second)
+			    or AID in (select QID from COMMANDS where STATUS = 'TIMEDOUT' or (DEADLINE is not null and DEADLINE < now()))
+			  )
+		}) // 0);
+		1;
+	};
+	$log->("p2p: sweep: P2PTRANSFERS update failed: $@") unless $rc3;
+	if ($n1 || $n2 || $n3) {
+		$log->("p2p: sweep: $n1 expired token(s) deleted, $n2 used token(s) pruned, $n3 stale transfer(s) timed out");
 	}
 }
 
 # Fold a P2P transfer report (docs/p2p.md 10) into the bookkeeping tables.
-# Terminal reports (p2p_fetch_ok/fail) consume the token and upsert the
-# holders; the folding is idempotent (a redelivered report for a consumed
-# token changes nothing). Progress reports are logged until the
-# P2PTRANSFERS folding lands (Phase 5). Returns 1 when the message was a
-# P2P report (handled), 0 otherwise.
+# Terminal reports (p2p_fetch_ok/fail) consume the token, upsert the holders,
+# and close the in-flight P2PTRANSFERS rows; the folding is idempotent (a
+# redelivered report for a consumed token changes nothing). A failed walk
+# re-routes the deploy (docs/p2p.md 7.2). Progress reports are upserted into
+# P2PTRANSFERS (docs/p2p.md 7.5). Returns 1 when the message was a P2P report
+# (handled), 0 otherwise.
 sub _on_p2p_report {
-	my ($db, $contentdb, $uid, $data, $log) = @_;
+	my ($db, $contentdb, $sid, $uid, $data, $log) = @_;
 	my $event = $data->{event} // "";
 	if ($event eq "p2p_fetch_ok" || $event eq "p2p_fetch_fail") {
 		# on_report takes live DBI handles; the worker passes the lazily
 		# maintained connection specs.
 		Luminum::P2P::on_report(_dbh($db), _dbh($contentdb), $uid, $data, $log);
+		# Re-route a failed deploy (docs/p2p.md 7.2): after the token is
+		# consumed, enqueue a replacement deploy command that excludes the
+		# failed grant's sources. Skipped when the grant was server-only.
+		if ($event eq "p2p_fetch_fail") {
+			my ($rok, $rqid) = Luminum::P2P::reroute(_dbh($db), $uid, $data, $sid, $log);
+			$log->("p2p: re-route for UID $uid not enqueued: $rqid") unless $rok;
+		}
 		return 1;
 	}
 	if ($event eq "p2p_progress") {
+		# Fold the throttled progress into P2PTRANSFERS (docs/p2p.md 7.5):
+		# one row per (deploy, endpoint, file), upserted on each report. The
+		# terminal report (p2p_fetch_ok/fail) closes the row (on_report).
+		my $dbh = _dbh($db);
+		my $aid = $data->{aid};
+		my $fileid = $data->{fileid};
+		if (defined $aid && length $aid && defined $fileid && "$fileid" =~ /^[0-9]+$/) {
+			my $rc = eval {
+				$dbh->do(
+					"insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,now())
+					 on duplicate key update STATE = values(STATE), RECEIVED = values(RECEIVED), TOTAL = values(TOTAL), SRCUID = values(SRCUID), TS = now()",
+					undef, $aid, $uid, 0 + $fileid,
+					$data->{state} // "FETCHING",
+					0 + ($data->{received} // 0),
+					0 + ($data->{total} // 0),
+					(defined $data->{srcuid} && "$data->{srcuid}" =~ /^[0-9]+$/) ? 0 + $data->{srcuid} : 0,
+				);
+				1;
+			};
+			$log->("p2p: P2PTRANSFERS upsert failed for aid $aid UID $uid fileid $fileid: $@") unless $rc;
+		}
 		$log->("p2p: progress from UID $uid: fileid " . ($data->{fileid} // "?") . " " . ($data->{state} // "?") . " " . ($data->{received} // 0) . "/" . ($data->{total} // 0) . " bytes (source " . ($data->{srcuid} // "?") . ")");
 		return 1;
 	}
@@ -382,7 +454,7 @@ sub _on_resp {
 	my $lumy = $env->{lumy} // "";
 	my $action = $env->{action} // "";
 	my $data = (ref($env->{data}) eq "HASH") ? $env->{data} : undef;
-	if ($action eq "report" && defined $data && _on_p2p_report($db, $contentdb, $uid, $data, $log)) {
+	if ($action eq "report" && defined $data && _on_p2p_report($db, $contentdb, $sid, $uid, $data, $log)) {
 		return;
 	}
 	if ($action eq "answer" && defined $data) {
@@ -494,7 +566,7 @@ sub _on_events {
 	return unless ref($env) eq "HASH";
 	my $data = (ref($env->{data}) eq "HASH") ? $env->{data} : undef;
 	if (($env->{action} // "") eq "report" && defined $data
-		&& _on_p2p_report($db, $contentdb, $uid, $data, $log)) {
+		&& _on_p2p_report($db, $contentdb, $sid, $uid, $data, $log)) {
 		return;
 	}
 	# p2p/have startup sync (docs/p2p.md 8.1, 10): the client re-asserts its
@@ -529,7 +601,7 @@ sub _action_timeout {
 # $ssl is {cert, key, server_ip} or undef (tests without TLS material);
 # $push_children is an arrayref the worker reaps.
 sub _pump_outbox {
-	my ($db, $contentdb, $m, $sid, $seed, $cmd_timeout, $depl_timeout, $ssl, $content_root, $push_children, $log) = @_;
+	my ($db, $contentdb, $sysdb, $m, $sid, $seed, $cmd_timeout, $depl_timeout, $ssl, $content_root, $push_children, $log) = @_;
 	my $dbh = _dbh($db);
 	my $sth = $dbh->prepare("select ID, TARGET, LUMY, ACTION, DATA, QID, STATUS from COMMANDS where STATUS = 'PENDING' or (STATUS = 'SENT' and DEADLINE is not null and DEADLINE < now()) order by ID asc limit 50");
 	$sth->execute();
@@ -571,11 +643,26 @@ sub _pump_outbox {
 				$log->("outbox: deploy command $id: no OS on record for UID $target; expired");
 				next;
 			}
+			my $aid = (defined $datahash->{aid} && length($datahash->{aid})) ? $datahash->{aid} : $qid;
+			# Source selection (docs/p2p.md 7.1): the ordered source list is
+			# the top two live, capable holders of the full file set (ranked
+			# least-recently-selected) followed by the server entry, or the
+			# server entry alone when none qualifies (the seed path). A
+			# re-routed command (docs/p2p.md 7.2) carries the sources of the
+			# failed grant(s) to exclude.
+			my $exclude = (ref($datahash->{exclude_sources}) eq "ARRAY") ? $datahash->{exclude_sources} : [];
+			my $sources = Luminum::P2P::select_sources(
+				contentdbh => _dbh($contentdb), dbh => $dbh, sysdbh => _dbh($sysdb),
+				uid => $target, pkgid => $pkgid, os => $os,
+				server_ip => $ssl ? $ssl->{server_ip} : undef,
+				exclude => $exclude, log => $log,
+			);
 			my ($mok, $grant, $token) = Luminum::P2P::mint_grant(
 				contentdbh => _dbh($contentdb), dbh => $dbh, seed => $seed,
 				uid => $target, pkgid => $pkgid, os => $os,
-				aid => (defined $datahash->{aid} && length($datahash->{aid})) ? $datahash->{aid} : $qid,
-				server_ip => $ssl ? $ssl->{server_ip} : undef, log => $log,
+				aid => $aid,
+				server_ip => $ssl ? $ssl->{server_ip} : undef,
+				sources => $sources, log => $log,
 				);
 			unless ($mok) {
 				$dbh->do("update COMMANDS set STATUS = 'EXPIRED' where ID = ?", undef, $id);
@@ -647,7 +734,7 @@ sub _pump_outbox {
 # first. Both deletes and passwd_remove are idempotent, so a row whose
 # client was already removed still completes.
 sub _pump_deregs {
-	my ($db, $log, $passwd_file, $pid_file) = @_;
+	my ($db, $contentdb, $log, $passwd_file, $pid_file) = @_;
 	my $dbh = _dbh($db);
 	my $sth = $dbh->prepare("select ID, UID from DEREGS where STATUS = 'PENDING' order by ID asc limit 50");
 	$sth->execute();
@@ -661,6 +748,9 @@ sub _pump_deregs {
 		}
 		$dbh->do("delete from AUTH where ID = ?", undef, $uid);
 		$dbh->do("delete from STATUS where ID = ?", undef, $uid);
+		# The endpoint's P2P holdings (docs/p2p.md 7.3): a deregistered
+		# endpoint is no longer a source.
+		eval { _dbh($contentdb)->do("delete from PKGHOLDERS where UID = ?", undef, $uid); };
 		$dbh->do("update DEREGS set STATUS = 'DONE', DONE = now() where ID = ?", undef, $id);
 		$log->("dereg: removed client ID $uid (console request $id)");
 	}
@@ -717,6 +807,7 @@ sub _ensure_schema {
 			TOKEN char(36) not null,
 			PKGID int(20) not null,
 			REQUID int(20) not null,
+			AID char(36) not null default '',
 			SOURCES tinytext not null,
 			EXPIRES datetime not null,
 			USED datetime default null,
@@ -842,6 +933,10 @@ sub worker {
 	# value makes the first sweep happen at startup, so clients that went
 	# dark while the server was down are caught as soon as it comes back.
 	my $last_sweep = 0;
+	# The P2P bookkeeping sweep (docs/p2p.md 7.3, 7.5) runs every 60 s; the
+	# zero start value makes the first sweep happen at startup, so grants that
+	# expired while the server was down are pruned as soon as it comes back.
+	my $last_p2p_sweep = 0;
 	# The repository discovery scan (docs/p2p.md Phase 0) runs every 60 s;
 	# the zero start value makes the first scan happen at startup, so files
 	# dropped while the server was down are caught as soon as it comes
@@ -866,15 +961,19 @@ sub worker {
 			}
 			if (time() - $last >= ($a{poll_secs} // 1)) {
 				$last = time();
-				_pump_outbox($db, $contentdb, $m, $a{sid}, $a{seed}, $cmd_timeout, $depl_timeout, $ssl, $a{content_root}, \@push_children, $log);
+				_pump_outbox($db, $contentdb, $sysdb, $m, $a{sid}, $a{seed}, $cmd_timeout, $depl_timeout, $ssl, $a{content_root}, \@push_children, $log);
 				# Console-queued deregistrations need the mosquitto
 				# password_file to remove the client's secret; a worker
 				# started without it (tests) skips the pump.
-				_pump_deregs($db, $log, $a{passwd_file}, $a{pid_file}) if defined $a{passwd_file};
+				_pump_deregs($db, $contentdb, $log, $a{passwd_file}, $a{pid_file}) if defined $a{passwd_file};
 			}
 			if (time() - $last_sweep >= 3600) {
 				$last_sweep = time();
-				_sweep_missing($db, $sysdb, $log);
+				_sweep_missing($db, $contentdb, $sysdb, $log);
+			}
+			if (time() - $last_p2p_sweep >= 60) {
+				$last_p2p_sweep = time();
+				_sweep_p2p($db, $log);
 			}
 			if (defined $a{content_root} && time() - $last_repo_scan >= 60) {
 				$last_repo_scan = time();

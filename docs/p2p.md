@@ -632,7 +632,27 @@ New client config DB values: none (certificates are files: `config/client.crt`,
 Each phase is independently verifiable; Phases 3–5 give a working (server-seeded)
 deploy before any peer-to-peer traffic exists.
 
-**Status (2026-11-28): Phases 0–4 are complete.** Phase 4 (client P2P, Linux)
+**Status (2026-11-28): Phases 0–5 are complete.** Phase 5 (broker P2P)
+landed as: source selection (`Luminum::P2P::select_sources` — a candidate is an
+endpoint holding every file in the package's list for the OS (`PKGHOLDERS`),
+live (`CSTATE` OK, not `MISSING`), P2P-capable (`STATUS.P2P`), and not the
+target; ranked least-recently-selected, the top two peers plus the server entry,
+and server-only when `P2PENABLED` is Disabled or no candidate qualifies), grant
+minting with the real peer source list (the outbox pump's deploy branch selects
+sources and passes them to `mint_grant`, which falls back to the seed form),
+the `P2PTOKENS.AID` column (the deploy action id, so the terminal report —
+which names only the token — resolves the aid to close the matching
+`P2PTRANSFERS` rows; migrated on pre-Phase-5 installs), `p2p_fetch_ok/fail`
+folding (`on_report` closes the in-flight progress rows to DONE/FAILED),
+`p2p_progress` upserts, re-routing (`Luminum::P2P::reroute` — on a peer grant's
+`p2p_fetch_fail`, enqueue a replacement deploy under a fresh QID with an
+accumulated `exclude_sources` set so the failed peers are skipped; a server-only
+grant is not re-routed), the token/holder/progress sweeps (expired unused
+tokens deleted, used tokens pruned after 1 h, stale in-flight rows timed out,
+every 60 s), and holder cleanup on deregistration and the missing sweep.
+Verified by `tests/p2p_grant_test.pl` (source selection, minting with peer
+lists, report folding, re-routing with accumulated exclusion, progress upsert,
+and the sweeps) and the regression suite. Phase 4 (client P2P, Linux)
 landed as: the client's 10464 (`PPORT`) serving side (mutual-TLS acceptor,
 chain-to-root peer verification, cert-UID == grant-UID check, the source-side
 checklist of §5.3, serve-from-local-`Packages/`, 1-concurrent-session gate),

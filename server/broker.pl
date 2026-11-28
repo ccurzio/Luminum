@@ -1215,6 +1215,9 @@ sub dereg {
 		my $dbh = dbconnect("CLIENTS");
 		my $sth = $dbh->prepare("update STATUS set CSTATE = 'DEACT' where ID = $EPID");
 		$sth->execute();
+		# P2P: a deactivated endpoint is no longer a source (docs/p2p.md 7.3).
+		my $cdbh = dbconnect("CONTENT");
+		$cdbh->do("delete from PKGHOLDERS where UID = ?", undef, $EPID);
 		# MQTT: remove the client's secret from the password_file and reload
 		# the broker so it can no longer authenticate (protocol 3.1).
 		Luminum::MQTT::on_deactivate($EPID, passwd_file => $MQTTPASSWD, pid_file => $MQTTPIDFILE);

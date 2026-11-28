@@ -160,12 +160,60 @@ $out = `$cli -S $sock -u root -e "
       TOKEN char(36) NOT NULL,
       PKGID int(20) NOT NULL,
       REQUID int(20) NOT NULL,
+      AID char(36) NOT NULL DEFAULT '',
       SOURCES tinytext NOT NULL,
       EXPIRES datetime NOT NULL,
       USED datetime DEFAULT NULL,
       PRIMARY KEY (TOKEN),
       KEY IDX_P2PTOKENS_EXPIRES (EXPIRES)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    CREATE TABLE CLIENTS.P2PTRANSFERS (
+      ID int(20) NOT NULL AUTO_INCREMENT,
+      AID char(36) NOT NULL,
+      UID int(20) NOT NULL,
+      FILEID int(20) NOT NULL,
+      STATE tinytext NOT NULL,
+      RECEIVED bigint(20) NOT NULL DEFAULT 0,
+      TOTAL bigint(20) NOT NULL DEFAULT 0,
+      SRCUID int(20) DEFAULT NULL,
+      ERR tinytext DEFAULT NULL,
+      TS datetime NOT NULL,
+      PRIMARY KEY (ID),
+      UNIQUE KEY UQ_P2PTRANSFERS (AID,UID,FILEID)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    CREATE TABLE CLIENTS.STATUS (
+      ID int(20) NOT NULL,
+      HOSTNAME tinytext NOT NULL DEFAULT '',
+      IPV4 tinytext NOT NULL DEFAULT '',
+      OSPLATFORM tinytext NOT NULL DEFAULT '',
+      CSTATE tinytext NOT NULL DEFAULT 'OK',
+      MISSING tinyint(1) DEFAULT 0,
+      P2P tinyint(1) DEFAULT 0,
+      PRIMARY KEY (ID)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    CREATE TABLE CLIENTS.COMMANDS (
+      ID int(20) NOT NULL AUTO_INCREMENT,
+      SID tinytext NOT NULL DEFAULT '',
+      TARGET tinytext NOT NULL,
+      LUMY tinytext NOT NULL,
+      ACTION tinytext NOT NULL,
+      DATA text DEFAULT NULL,
+      QID char(36) NOT NULL,
+      STATUS tinytext NOT NULL DEFAULT 'PENDING',
+      CREATED datetime NOT NULL,
+      SENT datetime DEFAULT NULL,
+      ACKED datetime DEFAULT NULL,
+      DEADLINE datetime DEFAULT NULL,
+      PRIMARY KEY (ID),
+      KEY IDX_COMMANDS_STATUS (STATUS)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    CREATE DATABASE SYSTEM DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+    CREATE TABLE SYSTEM.CONFIG (
+      CKEY varchar(64) NOT NULL,
+      CVAL varchar(255) NOT NULL,
+      PRIMARY KEY (CKEY)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    INSERT INTO SYSTEM.CONFIG (CKEY,CVAL) VALUES ('P2PENABLED','Enabled');
 " 2>&1`;
 check("scratch schema created", $? == 0, $out);
 skip_all("could not create the scratch schema: $out") unless $? == 0;
@@ -193,6 +241,9 @@ my $dbh = DBI->connect("DBI:mysql:CLIENTS", "root", "",
 my $contentdbh = DBI->connect("DBI:mysql:CONTENT", "root", "",
     { mysql_socket => $sock, RaiseError => 0, PrintError => 0 })
     or skip_all("cannot connect to the CONTENT database: " . DBI->errstr);
+my $sysdbh = DBI->connect("DBI:mysql:SYSTEM", "root", "",
+    { mysql_socket => $sock, RaiseError => 0, PrintError => 0 })
+    or skip_all("cannot connect to the SYSTEM database: " . DBI->errstr);
 
 # --- server signing key ---------------------------------------------------------
 my $seed;
@@ -386,6 +437,236 @@ check("fetch_fail: no holders recorded",
 check("fetch_fail: the reason is logged",
     scalar(grep { /failed grant $token4.*HASH_MISMATCH/ } @$logbuf) == 1,
     "log=" . join("; ", @$logbuf));
+
+# --- 6. select_sources (docs/p2p.md 7.1) --------------------------------------
+# A fresh package (20) with two files, and a set of holders exercising the
+# candidate filters: full + live + capable (60, 61), partial (62), not capable
+# (63), offline (64), missing (65). Target 50 holds nothing.
+$out = `$cli -S $sock -u root -e "
+    INSERT INTO CONTENT.FILES (SHA256,SIZE,NAME,VIA,STAGED) VALUES
+      (REPEAT('dd', 32), 444, 'p20a', 'drop', now()),
+      (REPEAT('ee', 32), 555, 'p20b', 'drop', now());
+    INSERT INTO CONTENT.PKGFILES (PKGID,OS,FILEID,PATH) VALUES
+      (20, 'Linux', 4, 'a'), (20, 'Linux', 5, 'b');
+    INSERT INTO CONTENT.PKGHOLDERS (FILEID,UID,SOURCE,TS) VALUES
+      (4, 60, 'server', now()), (5, 60, 'server', now()),
+      (4, 61, 'server', now()), (5, 61, 'server', now()),
+      (4, 62, 'server', now()),
+      (4, 63, 'server', now()), (5, 63, 'server', now()),
+      (4, 64, 'server', now()), (5, 64, 'server', now()),
+      (4, 65, 'server', now()), (5, 65, 'server', now());
+    INSERT INTO CLIENTS.STATUS (ID,IPV4,OSPLATFORM,CSTATE,MISSING,P2P) VALUES
+      (50, '10.0.0.50', 'Linux', 'OK', 0, 1),
+      (60, '10.0.0.60', 'Linux', 'OK', 0, 1),
+      (61, '10.0.0.61', 'Linux', 'OK', 0, 1),
+      (62, '10.0.0.62', 'Linux', 'OK', 0, 1),
+      (63, '10.0.0.63', 'Linux', 'OK', 0, 0),
+      (64, '10.0.0.64', 'Linux', 'OFFLINE', 0, 1),
+      (65, '10.0.0.65', 'Linux', 'OK', 1, 1);
+" 2>&1`;
+check("phase 5 fixtures seeded", $? == 0, $out);
+
+sub sel {
+    my ($uid, $pkgid, $exclude) = @_;
+    return Luminum::P2P::select_sources(
+        contentdbh => $contentdbh, dbh => $dbh, sysdbh => $sysdbh,
+        uid => $uid, pkgid => $pkgid, os => "Linux",
+        server_ip => "10.0.0.1", exclude => ($exclude || []), log => sub { },
+    );
+}
+sub peer_uids { my $s = shift; return [ map { $_->{uid} } grep { 0 + $_->{uid} != 0 } @$s ]; }
+sub is_server_only { my $s = shift; return @$s == 1 && 0 + $s->[0]{uid} == 0; }
+
+# Basic: the two full, live, capable holders (60, 61) + the server entry.
+my $s1 = sel(50, 20);
+check("select_sources: two qualifying peers + the server entry",
+    scalar(@$s1) == 3 && 0 + $s1->[2]{uid} == 0 && $s1->[2]{ip} eq "10.0.0.1" && $s1->[2]{port} == 10704
+    && (join(",", sort { $a <=> $b } @{ peer_uids($s1) })) eq "60,61",
+    "peers=[" . join(",", @{ peer_uids($s1) }) . "] n=" . scalar(@$s1));
+check("select_sources: peer entries carry the holder IP and the PPORT",
+    (grep { 0 + $_->{uid} == 60 && $_->{ip} eq "10.0.0.60" && $_->{port} == 10464 } @$s1) == 1
+    && (grep { 0 + $_->{uid} == 61 && $_->{ip} eq "10.0.0.61" && $_->{port} == 10464 } @$s1) == 1,
+    "list=" . join(" ", map { "$_->{uid}/$_->{ip}/$_->{port}" } @$s1));
+
+# P2PENABLED Disabled: server-only.
+$dbh->do("update SYSTEM.CONFIG set CVAL = 'Disabled' where CKEY = 'P2PENABLED'");
+my $s2 = sel(50, 20);
+check("select_sources: P2PENABLED Disabled is server-only", is_server_only($s2), "n=" . scalar(@$s2));
+$dbh->do("update SYSTEM.CONFIG set CVAL = 'Enabled' where CKEY = 'P2PENABLED'");
+
+# Exclusion: the failed grant's sources are skipped.
+my $s3 = sel(50, 20, [60]);
+check("select_sources: an excluded peer is skipped",
+    scalar(@$s3) == 2 && (join(",", @{ peer_uids($s3) })) eq "61",
+    "peers=[" . join(",", @{ peer_uids($s3) }) . "]");
+my $s4 = sel(50, 20, [60, 61]);
+check("select_sources: all peers excluded is server-only", is_server_only($s4), "n=" . scalar(@$s4));
+
+# The target itself is never a source.
+my $s5 = sel(60, 20);
+check("select_sources: the target is excluded from the candidates",
+    scalar(@$s5) == 2 && (join(",", @{ peer_uids($s5) })) eq "61",
+    "peers=[" . join(",", @{ peer_uids($s5) }) . "]");
+
+# Least-recently-selected ranking: a peer named in a recent grant ranks last.
+$dbh->do("insert into P2PTOKENS (TOKEN,PKGID,REQUID,AID,SOURCES,EXPIRES) values (?,?,?,?,?,from_unixtime(?))",
+    undef, "aaaa0000-0000-4000-8000-000000000001", 20, 50, "cmd-rank",
+    JSON::PP->new->canonical->encode([ { uid => 60, ip => "10.0.0.60", port => 10464 }, { uid => 0, ip => "10.0.0.1", port => 10704 } ]),
+    time() + 300);
+my $s6 = sel(50, 20);
+check("select_sources: least-recently-selected ranks first",
+    (join(",", @{ peer_uids($s6) })) eq "61,60",
+    "peers=[" . join(",", @{ peer_uids($s6) }) . "]");
+$dbh->do("delete from P2PTOKENS where TOKEN = 'aaaa0000-0000-4000-8000-000000000001'");
+
+# --- 7. mint_grant with a peer source list (docs/p2p.md 5, 7.1) ----------------
+my @r5 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 50, pkgid => 20, os => "Linux", aid => "cmd-peer",
+    server_ip => "10.0.0.1", sources => $s1, log => $log,
+);
+check("mint_grant with sources succeeds", $r5[0] == 1, $r5[1] // "");
+my ($env5, $token5) = ($r5[1], $r5[2]);
+my $d5 = ref($env5) eq "HASH" ? $env5->{data} : {};
+# Deref the source list into a local array: the chained form
+# $d5->{sources}[N]{uid} misparses inside a boolean && chain on this perl.
+my @s5 = ref($d5->{sources}) eq "ARRAY" ? @{ $d5->{sources} } : ();
+check("grant carries the selected source list",
+    @s5 == 3 && 0 + $s5[0]{uid} == 60 && 0 + $s5[1]{uid} == 61 && 0 + $s5[2]{uid} == 0,
+    "uids=[" . join(",", map { 0 + $_->{uid} } @s5) . "]");
+my $row5 = $dbh->selectrow_hashref("select * from P2PTOKENS where TOKEN = ?", undef, $token5);
+check("P2PTOKENS.AID records the deploy action id",
+    defined $row5 && $row5->{AID} eq "cmd-peer", "aid=" . ($row5 ? $row5->{AID} : "no row"));
+
+# --- 8. on_report closes P2PTRANSFERS (docs/p2p.md 7.5) ------------------------
+$dbh->do("insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,now())",
+    undef, "cmd-peer", 50, 4, "FETCHING", 100, 444, 60);
+$dbh->do("insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,now())",
+    undef, "cmd-peer", 50, 5, "FETCHING", 0, 555, 60);
+Luminum::P2P::on_report($dbh, $contentdbh, 50, {
+    event => "p2p_fetch_ok", token => $token5, pkgid => 20, srcuid => 60, files => [4, 5],
+}, $log);
+my $st4 = q1($dbh, "select STATE from P2PTRANSFERS where AID = 'cmd-peer' and UID = 50 and FILEID = 4");
+my $st5 = q1($dbh, "select STATE from P2PTRANSFERS where AID = 'cmd-peer' and UID = 50 and FILEID = 5");
+check("fetch_ok closes the in-flight progress rows to DONE",
+    defined $st4 && $st4 eq "DONE" && defined $st5 && $st5 eq "DONE",
+    "st4=[" . ($st4 // "undef") . "] st5=[" . ($st5 // "undef") . "]");
+
+my @r6 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 50, pkgid => 20, os => "Linux", aid => "cmd-fail",
+    server_ip => "10.0.0.1", sources => $s1, log => $log,
+);
+my $token6 = $r6[2];
+$dbh->do("insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,now())",
+    undef, "cmd-fail", 50, 4, "FETCHING", 50, 444, 60);
+Luminum::P2P::on_report($dbh, $contentdbh, 50, {
+    event => "p2p_fetch_fail", token => $token6, pkgid => 20, srcuid => 0, err => "HASH_MISMATCH",
+}, $log);
+my $frow = $dbh->selectrow_hashref("select STATE, ERR from P2PTRANSFERS where AID = 'cmd-fail' and UID = 50 and FILEID = 4");
+check("fetch_fail closes the progress rows to FAILED with the reason",
+    defined $frow && $frow->{STATE} eq "FAILED" && ($frow->{ERR} // "") eq "HASH_MISMATCH",
+    defined $frow ? "state=" . $frow->{STATE} . " err=" . ($frow->{ERR} // "") : "no row");
+
+# --- 9. reroute (docs/p2p.md 7.2) ---------------------------------------------
+my @r7 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 50, pkgid => 20, os => "Linux", aid => "cmd-rr1",
+    server_ip => "10.0.0.1",
+    sources => [ { uid => 60, ip => "10.0.0.60", port => 10464 }, { uid => 61, ip => "10.0.0.61", port => 10464 }, { uid => 0, ip => "10.0.0.1", port => 10704 } ],
+    log => $log,
+);
+my $tokenA = $r7[2];
+my ($rr1, $q1) = Luminum::P2P::reroute($dbh, 50, { event => "p2p_fetch_fail", token => $tokenA, pkgid => 20, srcuid => 0, err => "X" }, "test-sid", $log);
+check("reroute: a failed peer grant enqueues a replacement deploy",
+    $rr1 == 1 && defined $q1 && $q1 =~ /^[0-9a-f]{8}-/, "rqid=" . ($q1 // $rr1));
+my $rr1row = $dbh->selectrow_hashref("select * from COMMANDS where QID = ?", undef, $q1);
+my $rr1data = (defined $rr1row && defined $rr1row->{DATA}) ? eval { JSON::PP->new->utf8->decode($rr1row->{DATA}) } : {};
+check("reroute: the replacement targets the same endpoint and package",
+    defined $rr1row && $rr1row->{TARGET} eq "50" && $rr1row->{ACTION} eq "deploy" && $rr1row->{STATUS} eq "PENDING"
+    && ref($rr1data) eq "HASH" && $rr1data->{pkgid} == 20,
+    defined $rr1row ? "target=$rr1row->{TARGET} action=$rr1row->{ACTION}" : "no row");
+check("reroute: the failed grant's peers are excluded",
+    ref($rr1data) eq "HASH" && ref($rr1data->{exclude_sources}) eq "ARRAY"
+    && (join(",", sort { $a <=> $b } @{ $rr1data->{exclude_sources} })) eq "60,61",
+    (ref($rr1data) eq "HASH" && ref($rr1data->{exclude_sources}) eq "ARRAY") ? join(",", @{ $rr1data->{exclude_sources} }) : "no exclude");
+
+# Accumulated exclusion: the re-routed grant (aid = Q1) fails against a
+# different peer; the set merges the parent's [60, 61] with this grant's [62].
+my @r8 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 50, pkgid => 20, os => "Linux", aid => $q1,
+    server_ip => "10.0.0.1",
+    sources => [ { uid => 62, ip => "10.0.0.62", port => 10464 }, { uid => 0, ip => "10.0.0.1", port => 10704 } ],
+    log => $log,
+);
+my $tokenB = $r8[2];
+my ($rr2, $q2) = Luminum::P2P::reroute($dbh, 50, { event => "p2p_fetch_fail", token => $tokenB, pkgid => 20, srcuid => 0, err => "X" }, "test-sid", $log);
+my $rr2row = $dbh->selectrow_hashref("select * from COMMANDS where QID = ?", undef, $q2);
+my $rr2data = (defined $rr2row && defined $rr2row->{DATA}) ? eval { JSON::PP->new->utf8->decode($rr2row->{DATA}) } : {};
+check("reroute: the exclusion set accumulates across the re-route chain",
+    $rr2 == 1 && ref($rr2data) eq "HASH" && ref($rr2data->{exclude_sources}) eq "ARRAY"
+    && (join(",", sort { $a <=> $b } @{ $rr2data->{exclude_sources} })) eq "60,61,62",
+    (ref($rr2data) eq "HASH" && ref($rr2data->{exclude_sources}) eq "ARRAY") ? join(",", @{ $rr2data->{exclude_sources} }) : "no exclude");
+
+# A server-only grant is not re-routed (it would only mint another server-only
+# grant that fails the same way).
+my @r9 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 50, pkgid => 20, os => "Linux", aid => "cmd-seed",
+    server_ip => "10.0.0.1", log => $log,   # no sources: the seed form
+);
+my $tokenC = $r9[2];
+my ($rr3, $rr3why) = Luminum::P2P::reroute($dbh, 50, { event => "p2p_fetch_fail", token => $tokenC, pkgid => 20, srcuid => 0, err => "X" }, "test-sid", $log);
+check("reroute: a server-only grant is not re-routed",
+    $rr3 == 0 && ($rr3why // "") =~ /server-only/, "why=" . ($rr3why // ""));
+
+# --- 10. worker: p2p_progress folding + P2P sweep (docs/p2p.md 7.5) -----------
+my $mqtt_ok = eval { require Luminum::MQTT; 1 };
+if ($mqtt_ok) {
+    my $dbspec = { params => { dbname => "CLIENTS", dbuser => "root", dbpass => "", dbsock => $sock }, h => undef };
+    my $ccontentspec = { params => { dbname => "CONTENT", dbuser => "root", dbpass => "", dbsock => $sock }, h => undef };
+    Luminum::MQTT::_on_p2p_report($dbspec, $ccontentspec, "test-sid", 50, {
+        event => "p2p_progress", aid => "cmd-prog", fileid => 4, state => "FETCHING",
+        received => 200, total => 444, srcuid => 60,
+    }, $log);
+    my $prow = $dbh->selectrow_hashref("select * from P2PTRANSFERS where AID = 'cmd-prog' and UID = 50 and FILEID = 4");
+    check("p2p_progress upserts the in-flight row",
+        defined $prow && $prow->{STATE} eq "FETCHING" && $prow->{RECEIVED} == 200 && $prow->{TOTAL} == 444 && $prow->{SRCUID} == 60,
+        defined $prow ? "state=$prow->{STATE} rec=$prow->{RECEIVED}" : "no row");
+    Luminum::MQTT::_on_p2p_report($dbspec, $ccontentspec, "test-sid", 50, {
+        event => "p2p_progress", aid => "cmd-prog", fileid => 4, state => "FETCHING",
+        received => 444, total => 444, srcuid => 60,
+    }, $log);
+    my $pcount = q1($dbh, "select count(*) from P2PTRANSFERS where AID = 'cmd-prog' and UID = 50 and FILEID = 4");
+    check("p2p_progress: a repeat report updates, not duplicates",
+        defined $pcount && $pcount == 1
+        && q1($dbh, "select RECEIVED from P2PTRANSFERS where AID = 'cmd-prog' and UID = 50 and FILEID = 4") == 444,
+        "count=" . ($pcount // "undef"));
+
+    # The sweep: an expired unused token is deleted, a stale in-flight row is
+    # timed out, a fresh in-flight row is left alone.
+    $dbh->do("insert into P2PTOKENS (TOKEN,PKGID,REQUID,AID,SOURCES,EXPIRES) values (?,?,?,?,?,from_unixtime(?))",
+        undef, "bbbb0000-0000-4000-8000-000000000001", 20, 50, "cmd-exp",
+        JSON::PP->new->canonical->encode([ { uid => 0, ip => "10.0.0.1", port => 10704 } ]),
+        time() - 60);
+    $dbh->do("insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,date_sub(now(), interval 400 second))",
+        undef, "cmd-stale", 50, 4, "FETCHING", 10, 444, 60);
+    $dbh->do("insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,now())",
+        undef, "cmd-fresh", 50, 4, "FETCHING", 10, 444, 60);
+    Luminum::MQTT::_sweep_p2p($dbspec, $log);
+    my $exp_gone = q1($dbh, "select count(*) from P2PTOKENS where TOKEN = 'bbbb0000-0000-4000-8000-000000000001'");
+    my $stale_state = q1($dbh, "select STATE from P2PTRANSFERS where AID = 'cmd-stale' and UID = 50 and FILEID = 4");
+    my $fresh_state = q1($dbh, "select STATE from P2PTRANSFERS where AID = 'cmd-fresh' and UID = 50 and FILEID = 4");
+    check("sweep: an expired unused token is deleted",
+        defined $exp_gone && $exp_gone == 0, "count=" . ($exp_gone // "undef"));
+    check("sweep: a stale in-flight row is timed out",
+        defined $stale_state && $stale_state eq "TIMEDOUT", "state=" . ($stale_state // "undef"));
+    check("sweep: a fresh in-flight row is left alone",
+        defined $fresh_state && $fresh_state eq "FETCHING", "state=" . ($fresh_state // "undef"));
+} else {
+    print "SKIP - Luminum::MQTT not loadable ($@); worker-function checks skipped\n";
+}
 
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";

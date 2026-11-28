@@ -47,6 +47,8 @@ use constant GRANT_SECS => 300;
 use constant CHUNK_SIZE => 1024 * 1024;
 # The client's inbound data port (protocol 2): the seed path.
 use constant IPORT => 10704;
+# The peer listener port (protocol 2, docs/p2p.md 2): the P2P channel.
+use constant PPORT => 10464;
 # Connect/handshake and per-frame I/O bounds for the push session.
 use constant CONNECT_TIMEOUT_SECS => 30;
 use constant IO_TIMEOUT_SECS => 60;
@@ -54,15 +56,19 @@ use constant IO_TIMEOUT_SECS => 60;
 # --- Grant minting ------------------------------------------------------------
 
 # Mint a transfer grant for one deploy target (docs/p2p.md 5, 7.1).
-# Phase 3 mints the seed form: a single server entry in the source list
-# (uid 0, the server's address, port 10704).
 #
 #   mint_grant(contentdbh => ..., dbh => ..., seed => ..., uid => ...,
-#              pkgid => ..., os => ..., aid => ..., server_ip => ..., log => ...)
+#              pkgid => ..., os => ..., aid => ..., server_ip => ...,
+#              sources => \@sources, log => ...)
 #
 # $dbh is the CLIENTS database (P2PTOKENS), $contentdbh the CONTENT
-# database (PKGFILES, FILES). Returns (1, $grant_env, $token) on success
-# or (0, $reason) when the package has no files attached for the OS.
+# database (PKGFILES, FILES). $sources is the ordered source list (the
+# output of select_sources): up to two peer entries followed by the server
+# entry (uid 0). When it is absent or empty the seed form is minted - a
+# single server entry (uid 0, the server's address, port 10704) - which is
+# the Phase 3 behavior and the fallback when no peer qualifies. Returns
+# (1, $grant_env, $token) on success or (0, $reason) when the package has
+# no files attached for the OS.
 sub mint_grant {
 	my (%a) = @_;
 	my $log = $a{log} || sub { };
@@ -92,7 +98,12 @@ sub mint_grant {
 	my $ts = time();
 	my $exp = $ts + GRANT_SECS;
 	my $token = Luminum::Protocol::new_uuid4();
-	my $sources = [ { uid => 0, ip => $a{server_ip} // "", port => IPORT } ];
+	# The ordered source list: the caller's selection (peers + server) or,
+	# when none was supplied, the seed form (the server entry alone).
+	my $sources = (ref($a{sources}) eq "ARRAY" && @{$a{sources}})
+		? [ map { { uid => 0 + $_->{uid}, ip => $_->{ip} // "", port => 0 + ($_->{port} // IPORT) } } @{ $a{sources} } ]
+		: [ { uid => 0, ip => $a{server_ip} // "", port => IPORT } ];
+	my $npeers = scalar grep { 0 + $_->{uid} != 0 } @$sources;
 
 	my $env = Luminum::Protocol::new_envelope(
 		src => "server", uid => $uid, lumy => "core", action => "p2pgrant", status => "OK",
@@ -110,14 +121,122 @@ sub mint_grant {
 
 	# Record the single-use grant (protocol 7.3): the token is consumed on
 	# completion (p2p_fetch_ok) or a failed walk (p2p_fetch_fail), and the
-	# broker sweep prunes expired unused rows.
+	# broker sweep prunes expired unused rows. AID is the deploy command's
+	# action id (the grant's aid), so the terminal report - which names only
+	# the token - can be resolved back to the P2PTRANSFERS rows it closes.
 	$a{dbh}->do(
-		"insert into P2PTOKENS (TOKEN,PKGID,REQUID,SOURCES,EXPIRES) values (?,?,?,?,from_unixtime(?))",
-		undef, $token, $pkgid, $uid, JSON::PP->new->canonical->encode($sources), $exp
+		"insert into P2PTOKENS (TOKEN,PKGID,REQUID,AID,SOURCES,EXPIRES) values (?,?,?,?,?,from_unixtime(?))",
+		undef, $token, $pkgid, $uid, $a{aid} // "", JSON::PP->new->canonical->encode($sources), $exp
 	)
 		or return (0, "P2PTOKENS insert failed: " . $a{dbh}->errstr);
-	$log->("p2p: minted grant $token for UID $uid (package $pkgid, " . scalar(@files) . " file(s), seed path)");
+	$log->("p2p: minted grant $token for UID $uid (package $pkgid, " . scalar(@files) . " file(s), $npeers peer source(s)" . ($npeers ? "" : ", seed path") . ")");
 	return (1, $env, $token);
+}
+
+# --- Source selection (docs/p2p.md 7.1) ----------------------------------------
+
+# Select the ordered source list for one deploy target (docs/p2p.md 7.1).
+#
+#   select_sources(contentdbh => ..., dbh => ..., sysdbh => ..., uid => ...,
+#                  pkgid => ..., os => ..., server_ip => ...,
+#                  exclude => \@uids, log => ...)
+#
+# A candidate is an endpoint that holds EVERY file in the package's list for
+# the OS (PKGHOLDERS), is live (CSTATE 'OK', not MISSING), advertises the P2P
+# capability (STATUS.P2P), and is not the target itself. Candidates are ranked
+# least-recently-selected (the newest P2PTOKENS row naming the candidate in its
+# SOURCES is the key; a candidate never selected ranks first) and the top two
+# become the peer entries, always terminated by the server entry (uid 0).
+#
+# The list is the server entry alone (the seed path) when P2PENABLED is
+# Disabled, no candidate holds the full file set, every candidate is excluded,
+# or no candidate is live and capable. $exclude is the set of UIDs to skip -
+# the sources of a failed grant (docs/p2p.md 7.2); the server entry is never
+# excluded. Returns the ordered sources arrayref (never empty).
+sub select_sources {
+	my (%a) = @_;
+	my $log = $a{log} || sub { };
+	my $uid = $a{uid};
+	my $pkgid = $a{pkgid};
+	my $os = $a{os};
+	my $server = { uid => 0, ip => $a{server_ip} // "", port => IPORT };
+	my %excl = map { 0 + $_ => 1 } @{ $a{exclude} || [] };
+
+	# The master switch (docs/p2p.md 10): when Disabled the broker mints only
+	# server grants. Read live so a console change takes effect on the next
+	# deploy without a restart.
+	my $enabled = 1;
+	if (defined $a{sysdbh}) {
+		my @row = eval { $a{sysdbh}->selectrow_array("select CVAL from CONFIG where CKEY = 'P2PENABLED'") };
+		$enabled = 0 if !$@ && defined $row[0] && $row[0] eq "Disabled";
+	}
+	return [$server] unless $enabled;
+
+	# The package's file list for the OS: a candidate must hold every one.
+	my $sth = $a{contentdbh}->prepare(qq{
+		select f.ID from PKGFILES pf
+		join FILES f on f.ID = pf.FILEID
+		where pf.PKGID = ? and pf.OS = ?
+		order by pf.ID
+	});
+	$sth->execute($pkgid, $os) or return [$server];
+	my @fileids = map { 0 + $_->[0] } @{ $sth->fetchall_arrayref() || [] };
+	return [$server] unless @fileids;
+
+	# Candidates: holders of every file, excluding the target itself.
+	my $in = join(",", ("?",) x scalar(@fileids));
+	my $csth = $a{contentdbh}->prepare(qq{
+		select UID, count(distinct FILEID) as n
+		from PKGHOLDERS
+		where FILEID in ($in) and UID != ?
+		group by UID
+		having n = ?
+	});
+	$csth->execute(@fileids, $uid, scalar(@fileids)) or return [$server];
+	my @cands = map { 0 + $_->[0] } @{ $csth->fetchall_arrayref() || [] };
+	@cands = grep { !$excl{$_} } @cands;
+	return [$server] unless @cands;
+
+	# Keep only live, capable endpoints (docs/p2p.md 7.1, 7.4) and record
+	# their IP (the grant's source entry is addressed by IP).
+	my $cin = join(",", ("?",) x scalar(@cands));
+	my $lsth = $a{dbh}->prepare(qq{
+		select ID, IPV4 from STATUS
+		where ID in ($cin) and CSTATE = 'OK' and MISSING = 0 and P2P = 1
+	});
+	$lsth->execute(@cands) or return [$server];
+	my %ip;
+	while (my ($id, $ipv4) = $lsth->fetchrow_array()) {
+		$ip{0 + $id} = $ipv4 if defined $ipv4 && length $ipv4;
+	}
+	my @live = grep { defined $ip{$_} } @cands;
+	return [$server] unless @live;
+
+	# Rank least-recently-selected (docs/p2p.md 7.1): the newest P2PTOKENS row
+	# naming the candidate in its SOURCES is its last-selection time; a
+	# candidate never selected ranks first. The history is small (one row per
+	# deploy target), so scan the recent rows in expiry order.
+	my %last;
+	my $hsth = $a{dbh}->prepare(qq{
+		select SOURCES, UNIX_TIMESTAMP(EXPIRES) from P2PTOKENS order by EXPIRES desc, TOKEN limit 200
+	});
+	$hsth->execute();
+	while (my ($sources_json, $exp_epoch) = $hsth->fetchrow_array()) {
+		my $list = eval { JSON::PP->new->decode($sources_json) };
+		next unless ref($list) eq "ARRAY";
+		for my $s (@$list) {
+			my $suid = 0 + ($s->{uid} // 0);
+			next if $suid == 0;
+			$last{$suid} = $exp_epoch unless defined $last{$suid};   # newest first
+		}
+	}
+	@live = sort { ($last{$a} // 0) <=> ($last{$b} // 0) || $a <=> $b } @live;
+
+	my @peers = map { { uid => $_, ip => $ip{$_}, port => PPORT } }
+		@live[0 .. ($#live < 1 ? $#live : 1)];
+	$log->("p2p: source selection for UID $uid (package $pkgid): " . scalar(@peers) . " peer(s) ["
+		. join(", ", map { $_->{uid} } @peers) . "] + server");
+	return [@peers, $server];
 }
 
 # --- The push session (server -> client, 10704) --------------------------------
@@ -343,9 +462,9 @@ sub on_report {
 	return $log->("p2p: $event from UID $uid without a token; ignored")
 		unless defined $token && $token =~ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-	my $sth = $dbh->prepare("select REQUID, USED from P2PTOKENS where TOKEN = ?");
+	my $sth = $dbh->prepare("select REQUID, USED, AID from P2PTOKENS where TOKEN = ?");
 	$sth->execute($token);
-	my ($requid, $used) = $sth->fetchrow_array();
+	my ($requid, $used, $aid) = $sth->fetchrow_array();
 	if (!defined $requid) {
 		$log->("p2p: $event from UID $uid for unknown token $token (expired and swept?); ignored");
 		return;
@@ -356,6 +475,22 @@ sub on_report {
 	}
 	unless ($used) {
 		$dbh->do("update P2PTOKENS set USED = now() where TOKEN = ?", undef, $token);
+	}
+
+	# Close the in-flight progress rows for this deploy (docs/p2p.md 7.5): the
+	# terminal report is the last word on every file in the grant. AID is the
+	# deploy command's action id (resolved from the token); a row with an empty
+	# aid (a pre-Phase-5 grant) has no progress rows to close.
+	if (defined $aid && length $aid) {
+		my $rc = eval {
+			if ($event eq "p2p_fetch_ok") {
+				$dbh->do("update P2PTRANSFERS set STATE = 'DONE', TS = now() where AID = ? and UID = ?", undef, $aid, $uid);
+			} else {
+				$dbh->do("update P2PTRANSFERS set STATE = 'FAILED', ERR = ?, TS = now() where AID = ? and UID = ?", undef, $data->{err} // "transfer failed", $aid, $uid);
+			}
+			1;
+		};
+		$log->("p2p: P2PTRANSFERS close failed for aid $aid UID $uid: $@") unless $rc;
 	}
 
 	if ($event eq "p2p_fetch_ok") {
@@ -380,6 +515,83 @@ sub on_report {
 	else {
 		$log->("p2p: UID $uid failed grant $token: " . ($data->{err} // "no reason given"));
 	}
+}
+
+# --- Failure re-routing (docs/p2p.md 7.2) ------------------------------------
+
+# Re-route a failed deploy (docs/p2p.md 7.2). Called on p2p_fetch_fail after
+# on_report has consumed the token. Resolves the failed grant's sources from
+# the token, accumulates them into the exclusion set (the sources of every
+# grant in this deploy's re-route chain), and enqueues a fresh PENDING deploy
+# command for the same target. The pump re-runs source selection with the
+# exclusion set and mints the replacement grant.
+#
+# The natural cap: when the failed grant carried no peer sources (the
+# server-only seed path), re-routing would only mint another server-only
+# grant that fails the same way, so it is not attempted - the deploy has
+# failed against every source and the command times out at its deadline.
+#
+#   reroute(dbh, uid, data, sid, log)
+#
+# $dbh is the CLIENTS database (P2PTOKENS, COMMANDS); $sid is the Luminum
+# Server ID (the re-routed command's SID, the worker's own). $data is the
+# report's data field (token, pkgid, ...). Returns (1, $new_qid) when a
+# re-route was enqueued, (0, $reason) otherwise.
+sub reroute {
+	my ($dbh, $uid, $data, $sid, $log) = @_;
+	$log = $log || sub { };
+	my $token = $data->{token};
+	return (0, "no token")
+		unless defined $token && $token =~ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+	my $sth = $dbh->prepare("select REQUID, PKGID, AID, SOURCES from P2PTOKENS where TOKEN = ?");
+	$sth->execute($token);
+	my ($requid, $pkgid, $aid, $sources_json) = $sth->fetchrow_array();
+	return (0, "unknown token") unless defined $requid && defined $pkgid;
+
+	my $sources = eval { JSON::PP->new->decode($sources_json // "") };
+	$sources = [] unless ref($sources) eq "ARRAY";
+	my @peers = grep { 0 + ($_->{uid} // 0) != 0 } @$sources;
+	if (!@peers) {
+		$log->("p2p: re-route for UID $uid skipped: the failed grant $token was server-only (no peer sources)");
+		return (0, "server-only grant");
+	}
+
+	# Accumulate the exclusion set: the sources of every grant in this
+	# deploy's re-route chain. The parent command (by QID = the failed grant's
+	# aid) carries the exclusion set inherited from the previous re-route, if
+	# any; the failed grant's own peers are added to it.
+	my %excl = map { 0 + ($_->{uid} // 0) => 1 } @peers;
+	if (defined $aid && length $aid) {
+		my $csth = $dbh->prepare("select DATA from COMMANDS where QID = ?");
+		$csth->execute($aid);
+		my ($parent_data) = $csth->fetchrow_array();
+		if (defined $parent_data && length $parent_data) {
+			my $phash = eval { JSON::PP->new->utf8->decode($parent_data) };
+			if (ref($phash) eq "HASH" && ref($phash->{exclude_sources}) eq "ARRAY") {
+				%excl = (%excl, map { 0 + $_ => 1 } @{ $phash->{exclude_sources} });
+			}
+		}
+	}
+	my @exclude = sort { $a <=> $b } keys %excl;
+
+	# A fresh deploy command for the same target. A new QID (the client
+	# deduplicates by message id, so a re-route must not reuse the failed
+	# command's id); the same pkgid; the accumulated exclusion set. The grant's
+	# aid defaults to this QID, so the replacement's progress rows are tracked
+	# under their own action id.
+	my $new_qid = Luminum::Protocol::new_uuid4();
+	my $new_data = JSON::PP->new->utf8->canonical->encode({ pkgid => 0 + $pkgid, exclude_sources => \@exclude });
+	unless ($dbh->do(
+		"insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values (?,?,?,?,?,?,?,now())",
+		undef, $sid, $requid, "core", "deploy", $new_data, $new_qid, "PENDING"
+	)) {
+		$log->("p2p: re-route for UID $uid failed to enqueue a deploy command: " . $dbh->errstr);
+		return (0, "enqueue failed");
+	}
+	$log->("p2p: re-routed deploy for UID $uid (package $pkgid): excluded source(s) ["
+		. join(", ", @exclude) . "]; new command $new_qid");
+	return (1, $new_qid);
 }
 
 # --- p2p/have startup sync (docs/p2p.md 8.1, 10) -----------------------------
