@@ -25,7 +25,7 @@ use clap::{Arg, App};
 use colored::Colorize;
 use chrono::Local;
 use chrono::format::strftime::StrftimeItems;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::process;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -38,20 +38,22 @@ use native_tls::{TlsConnector, TlsStream};
 use std::error::Error;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 use rusqlite::{params, Connection};
-use serde::{Serialize, Deserialize};
+use serde::Deserialize;
 use std::path::Path;
 
 use base64ct::Encoding;
-use ed25519_dalek::{Signer, Verifier, SigningKey, VerifyingKey, Signature};
-use sha2::{Digest, Sha256};
+use ed25519_dalek::SigningKey;
+use luminum_core::{Envelope, new_envelope, uuid4, is_uuid4, frame_read, frame_write, spki_der, spki_to_raw, fingerprint, sign_envelope, verify_envelope};
 
-const VER: &str = "0.1.0";
+const VER: &str = "0.2.0";
 const IPORT: u16 = 10704;
+const PPORT: u16 = 10464;
 const DPORT: u16 = 10465;
 const LPORT: u16 = 10461;
 const CHECKIN_SECS: u64 = 300;
@@ -87,151 +89,6 @@ fn client_crt_path() -> String { format!("{}/config/client.crt", base_path()) }
 fn mod_path() -> String { format!("{}/modules", base_path()) }
 fn outq_path() -> String { format!("{}/config/outqueue.db", base_path()) }
 
-// ---------------------------------------------------------------------------
-// Envelope (protocol §5.1)
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-struct Envelope {
-	v: String,
-	id: String,
-	ts: i64,
-	src: String,
-	uid: String,
-	lumy: String,
-	action: String,
-	status: String,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	err: Option<String>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	data: Option<serde_json::Value>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	sig: Option<String>,
-}
-
-fn new_envelope(src: &str, uid: &str, lumy: &str, action: &str, status: &str, data: Option<serde_json::Value>) -> Envelope {
-	Envelope {
-		v: String::from("1.0"),
-		id: uuid4(),
-		ts: Local::now().timestamp(),
-		src: String::from(src),
-		uid: String::from(uid),
-		lumy: String::from(lumy),
-		action: String::from(action),
-		status: String::from(status),
-		err: None,
-		data,
-		// Signed in place before transmission (sign_envelope, §3.3).
-		sig: None,
-	}
-}
-
-fn uuid4() -> String {
-	let mut b = [0u8; 16];
-	getrandom::getrandom(&mut b).expect("Error: unable to obtain randomness for UUID");
-	b[6] = (b[6] & 0x0f) | 0x40;
-	b[8] = (b[8] & 0x3f) | 0x80;
-	format!("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-		b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])
-}
-
-// ---------------------------------------------------------------------------
-// Framing (protocol §8.2): 4-byte big-endian length + JSON payload
-// ---------------------------------------------------------------------------
-
-const MAX_FRAME: usize = 16 * 1024 * 1024; // 16 MiB data channel cap
-
-fn frame_write<W: Write>(w: &mut W, env: &Envelope) -> Result<(), Box<dyn Error>> {
-	let payload = serde_json::to_vec(env)?;
-	if payload.len() > MAX_FRAME {
-		return Err(Box::from("Frame payload exceeds maximum size"));
-	}
-	let len = (payload.len() as u32).to_be_bytes();
-	w.write_all(&len)?;
-	w.write_all(&payload)?;
-	w.flush()?;
-	Ok(())
-}
-
-fn frame_read<R: Read>(r: &mut R) -> Result<Envelope, Box<dyn Error>> {
-	let mut lenbuf = [0u8; 4];
-	r.read_exact(&mut lenbuf)?;
-	let len = u32::from_be_bytes(lenbuf) as usize;
-	if len == 0 || len > MAX_FRAME {
-		return Err(Box::from("Invalid frame length"));
-	}
-	let mut payload = vec![0u8; len];
-	r.read_exact(&mut payload)?;
-	let env: Envelope = serde_json::from_slice(&payload)?;
-	Ok(env)
-}
-
-// ---------------------------------------------------------------------------
-// Ed25519 signatures (protocol §3.3, §5.3)
-// ---------------------------------------------------------------------------
-
-// SPKI/DER encoding of an Ed25519 public key (RFC 8410): a fixed
-// 12-byte header followed by the raw 32-byte key.
-const SPKI_ED25519_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
-
-fn spki_der(pub_bytes: &[u8; 32]) -> Vec<u8> {
-	let mut der = SPKI_ED25519_PREFIX.to_vec();
-	der.extend_from_slice(pub_bytes);
-	der
-}
-
-// Extract the raw 32-byte public key from an SPKI/DER encoding.
-fn spki_to_raw(der: &[u8]) -> Option<[u8; 32]> {
-	if der.len() != 44 || der[..12] != SPKI_ED25519_PREFIX[..] {
-		return None;
-	}
-	let mut raw = [0u8; 32];
-	raw.copy_from_slice(&der[12..]);
-	Some(raw)
-}
-
-// Fingerprint: lowercase hex SHA-256 of the SPKI/DER public key (§3.1).
-fn fingerprint(pub_bytes: &[u8; 32]) -> String {
-	let digest = Sha256::digest(spki_der(pub_bytes));
-	let mut hex = String::with_capacity(64);
-	for b in digest { hex.push_str(&format!("{:02x}", b)); }
-	hex
-}
-
-// Canonical JSON for signing (§5.3): keys sorted lexicographically at
-// every level, no whitespace, RFC 8259 escaping, minimal number form.
-// serde_json's Value uses a BTreeMap (byte-ordered keys) and its
-// serializer emits exactly this form, so building the Value with the
-// `sig` field omitted is sufficient.
-fn canonical_json(env: &Envelope) -> String {
-	let mut v = serde_json::json!({
-		"v": env.v,
-		"id": env.id,
-		"ts": env.ts,
-		"src": env.src,
-		"uid": env.uid,
-		"lumy": env.lumy,
-		"action": env.action,
-		"status": env.status,
-	});
-	if let Some(err) = &env.err { v["err"] = serde_json::json!(err); }
-	if let Some(data) = &env.data { v["data"] = data.clone(); }
-	serde_json::to_string(&v).expect("Error: unable to serialize canonical envelope")
-}
-
-fn sign_envelope(env: &mut Envelope, seed: &[u8; 32]) {
-	let key = SigningKey::from_bytes(seed);
-	let sig = key.sign(canonical_json(env).as_bytes());
-	env.sig = Some(base64ct::Base64::encode_string(sig.to_bytes().as_slice()));
-}
-
-fn verify_envelope(env: &Envelope, pub_bytes: &[u8; 32]) -> bool {
-	let Some(sig_b64) = env.sig.as_deref() else { return false; };
-	let Ok(sig_raw) = base64ct::Base64::decode_vec(sig_b64) else { return false; };
-	let Ok(signature) = Signature::from_slice(&sig_raw) else { return false; };
-	let Ok(key) = VerifyingKey::from_bytes(pub_bytes) else { return false; };
-	key.verify(canonical_json(env).as_bytes(), &signature).is_ok()
-}
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -1362,17 +1219,6 @@ fn apply_checkinint(env: &Envelope, checkin_interval: &Arc<AtomicU64>, debug: bo
 }
 
 // A UUID v4 in the envelope id format (protocol §5.1).
-fn is_uuid4(s: &str) -> bool {
-	let b = s.as_bytes();
-	b.len() == 36
-		&& b[8] == b'-' && b[13] == b'-' && b[18] == b'-' && b[23] == b'-'
-		&& b[0..8].iter().all(|c| c.is_ascii_hexdigit())
-		&& b[9..13].iter().all(|c| c.is_ascii_hexdigit())
-		&& b[14..18].iter().all(|c| c.is_ascii_hexdigit())
-		&& b[19..23].iter().all(|c| c.is_ascii_hexdigit())
-		&& b[24..36].iter().all(|c| c.is_ascii_hexdigit())
-}
-
 // Normalize the script's line endings to LF before running it. The console
 // stores scripts with LF endings, but rows saved before that fix (or via
 // other input paths) may carry CRLF/CR, and a stray \r breaks a script read
@@ -1637,7 +1483,11 @@ fn build_checkin_envelope(uid: &str, seed: &[u8; 32], checkin: u64) -> Envelope 
 		"osrel": get_os_release(),
 		"clientver": VER,
 		"ipv4": ip_address,
-		"checkin_secs": checkin
+		"checkin_secs": checkin,
+		// P2P capability flag (docs/p2p.md 7.1): the client advertises the
+		// P2P data channel on every check-in; the server folds it into
+		// STATUS.P2P, which gates source selection.
+		"p2p": true
 	});
 	let mut msg = new_envelope("client", uid, "core", "checkin", "OK", Some(data));
 	sign_envelope(&mut msg, seed);
@@ -1654,7 +1504,7 @@ fn build_checkin(uid: &str, seed: &[u8; 32], checkin: u64) -> Vec<u8> {
 // pre-signed offline LWT; subscribes to its command topic; publishes periodic
 // check-ins on the status topic; and processes incoming commands. Reconnects
 // automatically on failure (poll() re-establishes the connection).
-async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>) {
+async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::P2P) {
 	use rumqttc::{AsyncClient, ConnectReturnCode, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS, Transport};
 	use std::collections::VecDeque;
 
@@ -1710,9 +1560,16 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>) {
 	mopts.set_last_will(will);
 
 	let (client, mut eventloop) = AsyncClient::new(mopts, 100);
+	// Share the MQTT client with the P2P context (docs/p2p.md 5.3 item 3):
+	// the data sessions (spawned on their own threads) publish their reports
+	// through this same client.
+	*p2p.mqtt.lock().unwrap() = Some(client.clone());
 
-	// Shared connection state for the check-in subtask.
-	let connected = Arc::new(AtomicBool::new(false));
+	// Shared connection state for the check-in subtask and the P2P context
+	// (docs/p2p.md 5.3 item 3): the data sessions gate their progress reports
+	// on this flag and fall back to the out-queue for terminal reports when
+	// the control channel is down.
+	let connected = p2p.connected.clone();
 
 	// Check-in interval (seconds), shared with the check-in subtask. The
 	// server can change it via core/setcheckinint (protocol §7.2); the
@@ -1771,6 +1628,9 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>) {
 				// (protocol §9.1): re-publish to the per-UID events topic, then
 				// mark them sent.
 				drain_outqueue(&client, &events_topic, &uid, &seed, debug).await;
+				// P2P (docs/p2p.md 7.2): publish the local manifest so the
+				// server can rebuild PKGHOLDERS from what this endpoint holds.
+				luminum_p2p::publish_have(&p2p).await;
 			}
 			Ok(Event::Incoming(Packet::Publish(p))) => {
 				if !cmd_topics.contains(&p.topic) { continue; }
@@ -1802,6 +1662,11 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>) {
 					if let Err(err) = client.publish(&resp_topic, QoS::AtLeastOnce, false, payload).await {
 						dbout(debug, 1, &format!("MQTT response publish failed: {}", err));
 					}
+				}
+				// P2P (docs/p2p.md 5.3 item 2): a deploy command is ACKed
+				// above (handle_command) and then fetched on the data channel.
+				if env.lumy == "core" && env.action == "deploy" {
+					luminum_p2p::spawn_fetch(&p2p, &env);
 				}
 			}
 			Ok(_) => {}
@@ -1905,7 +1770,18 @@ async fn handle_command(
 		},
 		// A query whose conditions do not match is answered NO_MATCH (§7.3).
 		"query" => apply_query(env, uid, debug).await,
-		"deploy" => Some(cmd_error(uid, &env.lumy, &env.action, "NOT_IMPLEMENTED")),
+		// P2P (docs/p2p.md 5.3 item 2): a deploy command carries the grant
+		// (channel "p2p"); the client ACKs it here and the fetch runs on the
+		// data channel (spawned in mqtt_run's command dispatch).
+		"deploy" => {
+			let grant_ok = env.channel.as_deref() == Some("p2p")
+				&& env.data.as_ref().and_then(|d| d.get("grant")).is_some();
+			if grant_ok {
+				Some(cmd_ok(uid, &env.lumy, &env.action))
+			} else {
+				Some(cmd_error(uid, &env.lumy, &env.action, "INVALID_DATA"))
+			}
+		}
 		// Client-originated actions (protocol §6.1): never valid on a cmd topic.
 		"register" | "checkin" | "unregister" | "report" | "answer" => {
 			Some(cmd_error(uid, &env.lumy, &env.action, "INVALID_DIRECTION"))
@@ -2646,10 +2522,46 @@ async fn main() {
 	// pushed by the server in core/config commands.
 	ensure_sensors_table(debug);
 
+	// The P2P context (docs/p2p.md): the shared state for the 10704 seed
+	// handler, the 10464 serving handler, and the fetcher. The used-token ring
+	// is shared by reference (docs/p2p.md 5.3 item 5): a token consumed on any
+	// path is refused on the others. An unregistered endpoint (no UID) or one
+	// without the server signing key cannot validate a grant; its sessions are
+	// refused. The MQTT client is shared (populated by mqtt_run once the
+	// control channel is up) so every data session can publish its reports.
+	let (p2p_uid, p2p_seed, p2p_srvpub) = match (ccfg.get("UID"), server_pubkey(&ccfg)) {
+		(Some(uid), Some(srvpub)) => {
+			let (seed, _pubb) = client_keypair(debug, &ccfg);
+			(uid.clone(), seed, srvpub)
+		}
+		_ => (String::new(), [0u8; 32], [0u8; 32]),
+	};
+	let p2p_sid = ccfg.get("SID").cloned().unwrap_or_default();
+	let p2p_resp_topic = format!("luminum/{}/{}/resp", p2p_sid, p2p_uid);
+	let p2p_events_topic = format!("luminum/{}/{}/events", p2p_sid, p2p_uid);
+	let p2p = luminum_p2p::P2P {
+		base: base_path(),
+		osplat: OSPLAT,
+		uid: p2p_uid,
+		seed: p2p_seed,
+		srvpub: p2p_srvpub,
+		mqtt: Arc::new(Mutex::new(None)),
+		connected: Arc::new(AtomicBool::new(false)),
+		resp_topic: p2p_resp_topic,
+		events_topic: p2p_events_topic,
+		ring: luminum_p2p::token_ring_new(),
+		debug,
+		log: Arc::new(move |lvl, msg| dbout(debug, lvl, msg)),
+		handle: tokio::runtime::Handle::current(),
+	};
+	// Terminal reports fall back to the out-queue when the control channel is
+	// down (protocol 9.1); the client's queue_alert re-publishes on reconnect.
+	luminum_p2p::set_queue_report_hook(Box::new(move |env| queue_alert(env, debug)));
+
 	// MQTT control channel (protocol §4): persistent session, LWT, periodic
 	// check-ins, and command handling. Returns immediately (no-op) when the
 	// client is not yet registered or lacks MQTT parameters.
-	spawn(mqtt_run(debug, ccfg));
+	spawn(mqtt_run(debug, ccfg, p2p.clone()));
 
 	// Local IPC listener (Lumy channel)
 	let ipc_addr: SocketAddr = format!("127.0.0.1:{}", LPORT).parse().expect("Invalid IPC socket address");
@@ -2664,11 +2576,12 @@ async fn main() {
 		}
 	};
 
-	// Inbound data listener (server -> client bulk data, protocol §2)
+	// Inbound data listener (server -> client bulk data, protocol §2, §8.3;
+	// the P2P seed path, docs/p2p.md 3). Bound at startup like the IPC
+	// listener; each connection is served on its own thread.
 	let ip_address = local_ip().map(|a| a.to_string()).unwrap_or_default();
 	let data_addr: SocketAddr = format!("{}:{}", ip_address, IPORT).parse().expect("Invalid data socket address");
-	// TODO: data channel handler (server -> client bulk transfer, protocol §8.3)
-	let _datalistener = match TcpListener::bind(data_addr) {
+	let datalistener = match TcpListener::bind(data_addr) {
 		Ok(l) => {
 			dbout(debug, 3, &format!("Incoming data connection configured on port {}", IPORT));
 			l
@@ -2678,6 +2591,70 @@ async fn main() {
 			process::exit(1);
 		}
 	};
+	// The rustls acceptor configuration (needs the client certificate). An
+	// endpoint without the certificate has no acceptor: its sessions are
+	// dropped until the endpoint is certificated.
+	let p2p_cfg = luminum_p2p::acceptor_config(&p2p);
+	let p2p_cfg_peer = p2p_cfg.clone();
+	let dbc = debug;
+	let p2p_data = p2p.clone();
+	thread::spawn(move || {
+		for stream in datalistener.incoming() {
+			match stream {
+				Ok(stream) => {
+					let (cfg, p) = (p2p_cfg.clone(), p2p_data.clone());
+					thread::spawn(move || {
+						if let Some(cfg) = cfg {
+							luminum_p2p::handle_data_session(&p, stream, cfg);
+						} else {
+							dbout(dbc, 2, "Data channel connection dropped: no client TLS certificate on file (the P2P channel is unavailable until the endpoint is certificated).");
+						}
+					});
+				}
+				Err(err) => {
+					dbout(dbc, 2, &format!("Error establishing data connection: {}", err));
+				}
+			}
+		}
+	});
+
+	// P2P peer listener (client<->client file transfer, docs/p2p.md 2, 8.1;
+	// protocol 8.4). Bound at startup like the data listener; this endpoint
+	// serves a peer's grant (handle_peer_session). The 1-concurrent-session
+	// gate is shared across all peer connections.
+	let peer_addr: SocketAddr = format!("{}:{}", ip_address, PPORT).parse().expect("Invalid P2P socket address");
+	let peerlistener = match TcpListener::bind(peer_addr) {
+		Ok(l) => {
+			dbout(debug, 3, &format!("P2P peer connection configured on port {}", PPORT));
+			l
+		}
+		Err(err) => {
+			dbout(debug, 1, &format!("Unable to configure P2P peer connection: {}", err));
+			process::exit(1);
+		}
+	};
+	let p2p_serving = Arc::new(AtomicUsize::new(0));
+	let dbc2 = debug;
+	let p2p_peer = p2p.clone();
+	thread::spawn(move || {
+		for stream in peerlistener.incoming() {
+			match stream {
+				Ok(stream) => {
+					let (cfg, p, serving) = (p2p_cfg_peer.clone(), p2p_peer.clone(), p2p_serving.clone());
+					thread::spawn(move || {
+						if let Some(cfg) = cfg {
+							luminum_p2p::handle_peer_session(&p, stream, cfg, serving);
+						} else {
+							dbout(dbc2, 2, "P2P connection dropped: no client TLS certificate on file (the P2P channel is unavailable until the endpoint is certificated).");
+						}
+					});
+				}
+				Err(err) => {
+					dbout(dbc2, 2, &format!("Error establishing P2P connection: {}", err));
+				}
+			}
+		}
+	});
 
 	// Discover and launch Lumys
 	let lumys = discover_lumys(debug);
@@ -2959,6 +2936,7 @@ mod provision_cert_tests {
 #[cfg(test)]
 mod connect_any_tests {
 	use super::*;
+	use std::io::Read;
 
 	#[test]
 	fn falls_back_to_next_address_when_first_fails() {

@@ -41,14 +41,16 @@ DIST="$SCRIPT_DIR/dist"
 mkdir -p "$DIST"
 
 build_arch() {
-	# $1 = rust target triple (empty = host)
+	# $1 = rust target triple (empty = host). The client is a member of the
+	# client/ Cargo workspace, so the release binary lands in the workspace
+	# target dir (one up from this script's dir), not in a per-client target/.
 	local target="$1"
 	if [ -n "$target" ]; then
 		cargo build --release --target "$target"
-		cp "target/$target/release/LuminumClient" "$DIST/LuminumClient-$2"
+		cp "../target/$target/release/LuminumClient" "$DIST/LuminumClient-$2"
 	else
 		cargo build --release
-		cp target/release/LuminumClient "$DIST/LuminumClient-$2"
+		cp ../target/release/LuminumClient "$DIST/LuminumClient-$2"
 	fi
 }
 

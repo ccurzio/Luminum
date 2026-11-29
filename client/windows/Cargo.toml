@@ -1,9 +1,17 @@
 [package]
-name = "LuminumClient"
-version = "0.1.0"
+name = "luminum-client-windows"
+version = "0.2.0"
 edition = "2021"
 
+# The deliverable binary keeps its historical name regardless of the (unique,
+# workspace-scoped) package name.
+[[bin]]
+name = "LuminumClient"
+path = "src/main.rs"
+
 [dependencies]
+luminum-core = { path = "../shared/luminum-core" }
+luminum-p2p = { path = "../shared/luminum-p2p" }
 clap = "3.2"
 chrono = "0.4"
 ctrlc = "3.3"

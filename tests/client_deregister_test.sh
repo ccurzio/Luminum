@@ -17,7 +17,7 @@
 # Usage: bash tests/client_deregister_test.sh
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-CLIENT_BIN="$REPO/client/linux/target/debug/LuminumClient"
+CLIENT_BIN="$REPO/client/target/debug/LuminumClient"
 [ -x "$CLIENT_BIN" ] || { echo "SKIP - client binary not built at $CLIENT_BIN"; exit 0; }
 [ -x "$(command -v openssl)" ] || { echo "SKIP - openssl not available"; exit 0; }
 # Luminum::Protocol lives in the repo; the fake server's non-core modules

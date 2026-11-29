@@ -1,0 +1,18 @@
+# luminum-core: the Luminum wire-protocol primitives shared by all three
+# platform clients (docs/protocol.md). The envelope format (§5.1), the
+# length-prefixed framing (§8.2), the canonical-JSON Ed25519 signing (§3.3,
+# §5.3), and the SPKI/UUID helpers. This code was previously duplicated
+# byte-for-byte in each client's main.rs; it now lives here once.
+[package]
+name = "luminum-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = "0.4"
+getrandom = "0.2"
+sha2 = "0.10"
+ed25519-dalek = "2.2"
+base64ct = { version = "1.6", features = ["alloc"] }

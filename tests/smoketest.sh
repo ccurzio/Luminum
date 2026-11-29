@@ -34,7 +34,7 @@ cp "$REPO/client/modules/linux/Integrity/target/debug/Lumy_Integrity" \
    "$LUMINUM_HOME/modules/integrity/Lumy_Integrity"
 
 # Start the client in debug mode
-"$REPO/client/linux/target/debug/LuminumClient" -d > "$LUMINUM_HOME/client.log" 2>&1 &
+"$REPO/client/target/debug/LuminumClient" -d > "$LUMINUM_HOME/client.log" 2>&1 &
 CLIENT_PID=$!
 sleep 3
 

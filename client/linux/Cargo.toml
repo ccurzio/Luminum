@@ -1,9 +1,17 @@
 [package]
-name = "LuminumClient"
-version = "0.1.0"
+name = "luminum-client-linux"
+version = "0.2.0"
 edition = "2021"
 
+# The deliverable binary keeps its historical name regardless of the (unique,
+# workspace-scoped) package name.
+[[bin]]
+name = "LuminumClient"
+path = "src/main.rs"
+
 [target.'cfg(target_os = "linux")'.dependencies]
+luminum-core = { path = "../shared/luminum-core" }
+luminum-p2p = { path = "../shared/luminum-p2p" }
 clap = "3.2"
 chrono = "0.4"
 ctrlc = "3.3"
@@ -19,17 +27,15 @@ tokio = { version = "1", features = ["full"] }
 notify = "8.2.2"
 local-ip-address = "0.6"
 getrandom = "0.2"
-sha2 = "0.10"
 ed25519-dalek = "2.2"
 base64ct = { version = "1.6", features = ["alloc"] }
 rumqttc = "0.25.1"
-# P2P data channel (docs/p2p.md 4.4): the 10704 acceptor is rustls (already
-# linked via rumqttc) because the cached native-tls acceptor cannot request
-# or validate client certificates. The default aws-lc-rs provider matches
-# the one rumqttc's tokio-rustls already compiles.
-rustls = "0.23"
-rustls-pemfile = "2"
-rustls-pki-types = "1"
 
 [dependencies]
 futures = "0.3"
+
+[dev-dependencies]
+# The testvector integration test hashes the canonical-JSON signing input;
+# the main code no longer hashes directly (the protocol core moved to
+# luminum-core).
+sha2 = "0.10"

@@ -82,7 +82,9 @@ if [ -n "$BINARG" ]; then
 elif [ "$DO_BUILD" -eq 1 ]; then
 	echo "Building the release client binary..."
 	( cd "$CLIENT_DIR" && cargo build --release --offline ) || fail "release build failed"
-	CLIENT_BIN="$CLIENT_DIR/target/release/LuminumClient"
+	# The client is a member of the client/ Cargo workspace, so the release
+	# binary lands in the workspace target dir (one up from the client dir).
+	CLIENT_BIN="$CLIENT_DIR/../target/release/LuminumClient"
 else
 	fail "--no-build requires --binary"
 fi

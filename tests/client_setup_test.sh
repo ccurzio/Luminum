@@ -15,7 +15,7 @@
 set -u
 export LUMINUM_HOME="$HOME/.lumsetup-test"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-CLIENT="$REPO/client/linux/target/debug/LuminumClient"
+CLIENT="$REPO/client/target/debug/LuminumClient"
 [ -x "$CLIENT" ] || { echo "SKIP - client binary not built at $CLIENT"; exit 0; }
 [ -x "$(command -v openssl)" ] || { echo "SKIP - openssl not available"; exit 0; }
 

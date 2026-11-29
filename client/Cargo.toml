@@ -1,0 +1,25 @@
+# Luminum client workspace.
+#
+# The three platform clients (linux/, macos/, windows/) share two crates under
+# shared/: luminum-core (the wire protocol primitives - envelope, framing,
+# canonical JSON, Ed25519 signing) and luminum-p2p (the P2P file-distribution
+# logic, docs/p2p.md). The platform clients carry only the OS-specific glue
+# (paths, logging, listener binding, CSR generation, service/registry).
+#
+# The Lumy modules under modules/ are standalone deliverables (each has its own
+# build and is packaged separately by the client installers), so they are
+# excluded from this workspace.
+[workspace]
+resolver = "2"
+members = [
+	"linux",
+	"macos",
+	"windows",
+	"shared/luminum-core",
+	"shared/luminum-p2p",
+]
+exclude = [
+	"modules/linux/Integrity",
+	"modules/macos/Integrity",
+	"modules/windows/Integrity",
+]

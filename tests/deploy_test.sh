@@ -24,7 +24,7 @@
 # Usage: bash tests/deploy_test.sh
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-CLIENT_BIN="$REPO/client/linux/target/debug/LuminumClient"
+CLIENT_BIN="$REPO/client/target/debug/LuminumClient"
 SETUP="$REPO/server/setup.pl"
 PERL_LIBS="$REPO/server/lib${PERL5LIB:+:$PERL5LIB}"
 # The installer requires root; this test drives it as an unprivileged

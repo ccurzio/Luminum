@@ -453,7 +453,18 @@ report for 3× the report interval, or past the command deadline) are marked
 
 ## 8. Client-side behavior
 
-### 8.1 New components (per platform; Linux first, mirroring project pattern)
+### 8.1 New components (shared crate; all three platforms)
+
+The P2P client logic lives in a shared Rust crate (`client/shared/luminum-p2p`),
+alongside the protocol core (`client/shared/luminum-core`); all three clients
+(Linux, macOS, Windows) depend on it, so the P2P code is written once. The
+crate is cross-platform: TLS via rustls (aws-lc-rs), the manifest via rusqlite,
+and the peer-certificate CN is read with a hand-rolled DER walker (no OpenSSL
+dependency). Each client supplies the shared `P2P` context (base path, osplat,
+UID, signing seed, the server signing key, the MQTT client + connected flag,
+the used-token ring, and a log hook) and calls the crate's session handlers
+(`handle_data_session` on 10704, `handle_peer_session` on 10464) and
+`spawn_fetch` on a deploy command.
 
 | Component | Responsibility |
 |---|---|
@@ -634,7 +645,34 @@ New client config DB values: none (certificates are files: `config/client.crt`,
 Each phase is independently verifiable; Phases 3–5 give a working (server-seeded)
 deploy before any peer-to-peer traffic exists.
 
-**Status (2026-11-28): Phases 0–6 are complete.** Phase 6 (console deploy
+**Status (2026-11-29): Phases 0–8 are complete.** Phase 7 (macOS + Windows
+parity) and Phase 8 (tests) landed as the shared P2P crate: the client P2P
+logic that lived only in the Linux client (Phase 4) was extracted into
+`client/shared/luminum-p2p` (alongside the protocol core,
+`client/shared/luminum-core`, extracted in the same effort), and all three
+clients now depend on it, so the P2P code is written once and the three
+platforms are at parity. The crate is cross-platform: TLS via rustls
+(aws-lc-rs), the manifest via rusqlite, and the peer-certificate CN read with
+a hand-rolled DER walker (no OpenSSL dependency, which the Linux client used).
+The `client/` directory is now a Cargo workspace (the three clients plus the
+two shared crates; a single `Cargo.lock` and shared `target/`). Each client
+supplies the shared `P2P` context (base path, osplat, UID, signing seed, the
+server signing key, the MQTT client + connected flag, the used-token ring, and
+a log hook) and calls the crate's session handlers (`handle_data_session` on
+10704, `handle_peer_session` on 10464) and `spawn_fetch` on a deploy command;
+the Linux client's ~1250 lines of P2P code were deleted in favor of the crate
+calls. The macOS and Windows clients gained the 10704 seed acceptor, the 10464
+peer listener, the fetcher, the manifest, the `p2p/have` startup sync, and the
+`p2p` check-in flag (previously Linux-only); the Windows client's `deploy`
+command branch (previously `NOT_IMPLEMENTED`) now ACKs the grant form. The
+crate carries the P2P unit tests (grant validation, framing, the token ring,
+the manifest), and the existing end-to-end tests (`tests/p2p_seed_test.sh`,
+`tests/p2p_peer_test.sh`) now exercise the shared path through the Linux
+client. Verified: the crate's unit tests pass, the Linux client builds and its
+tests pass, `tests/p2p_seed_test.sh` and `tests/p2p_peer_test.sh` pass, the
+Windows client cross-compiles clean, the macOS client is verified by review
+(its dependencies do not resolve in the dev container's offline cargo cache),
+and the regression suite passes. Phase 6 (console deploy
 wiring) landed as: the console's deploy producer (`api/commands.php` deploy
 branch — validates the target exists and is not deactivated, the package exists
 and carries files for the target's OS, then enqueues one PENDING outbox row per

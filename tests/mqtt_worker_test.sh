@@ -34,7 +34,7 @@
 # Usage: bash tests/mqtt_worker_test.sh
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-CLIENT_BIN="$REPO/client/linux/target/debug/LuminumClient"
+CLIENT_BIN="$REPO/client/target/debug/LuminumClient"
 [ -x "$CLIENT_BIN" ] || { echo "SKIP - client binary not built at $CLIENT_BIN"; exit 0; }
 [ -x "$(command -v openssl)" ]        || { echo "SKIP - openssl not available"; exit 0; }
 [ -x "$(command -v mosquitto)" ]      || { echo "SKIP - mosquitto not available"; exit 0; }
