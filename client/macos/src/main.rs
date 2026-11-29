@@ -1771,12 +1771,13 @@ async fn handle_command(
 		// A query whose conditions do not match is answered NO_MATCH (§7.3).
 		"query" => apply_query(env, uid, debug).await,
 		// P2P (docs/p2p.md 5.3 item 2): a deploy command carries the grant
-		// (channel "p2p"); the client ACKs it here and the fetch runs on the
-		// data channel (spawned in mqtt_run's command dispatch).
+		// (channel "p2p") in its ref; the client ACKs it here and the fetch
+		// runs on the data channel (spawned in mqtt_run's command dispatch).
 		"deploy" => {
-			let grant_ok = env.channel.as_deref() == Some("p2p")
-				&& env.data.as_ref().and_then(|d| d.get("grant")).is_some();
-			if grant_ok {
+			let refv = env.data.as_ref().and_then(|d| d.get("ref"));
+			let ok = refv.and_then(|r| r.get("channel")).and_then(|c| c.as_str()) == Some("p2p")
+				&& refv.and_then(|r| r.get("grant")).is_some();
+			if ok {
 				Some(cmd_ok(uid, &env.lumy, &env.action))
 			} else {
 				Some(cmd_error(uid, &env.lumy, &env.action, "INVALID_DATA"))
