@@ -16,14 +16,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 	if (isset($_GET['logout']) && $_GET['logout'] == "1" && isset($_SESSION['SID'])) {
 		mysqli_select_db($db, "AUTH") or die( "<h5>Fatal Error</h5>\n\n<p>Unable to access database.\n</p>");
 		mysqli_query($db, "delete from SESSION where ID = (select ID from USERS where USERNAME = '" . $_SESSION['USER'] . "')");
+		// Clear the logged-in state and rotate the session id WITHOUT
+		// destroying the session: the login form rendered below stores its
+		// CSRF token in the session, and a destroyed session never saves
+		// $_SESSION data on shutdown - and a same-request session_start()
+		// after session_destroy() is not reliable across PHP versions - so
+		// destroying here left the first login POST after a logout failing
+		// the CSRF gate (the form's token was never persisted and a
+		// different one is generated at verification). regenerate(true)
+		// deletes the old session's data and sends the fresh id to the
+		// browser, so the old cookie is dead and the token the form
+		// generates is persisted.
 		session_unset();
-		session_destroy();
-		// Restart a live session: the login form rendered below stores its
-		// CSRF token in the session, but a destroyed session never saves
-		// $_SESSION data on shutdown, so without this the first login POST
-		// after a logout fails the CSRF gate (the form's token was never
-		// persisted and a different one is generated at verification).
-		session_start();
 		session_regenerate_id(true);
 		}
 	if (!isset($_SESSION['SID'])) {

@@ -65,8 +65,12 @@ function luminum_session_gate($db) {
 	$check = mysqli_query($db, "select 1 from AUTH.SESSION where SID = '$sid' and EXPIRES > now()");
 	if (!$check || mysqli_num_rows($check) === 0) {
 		mysqli_query($db, "delete from AUTH.SESSION where SID = '$sid'");
+		// Same pattern as the logout branch: rotate the id without
+		// destroying, so the redirected login request starts a clean live
+		// session (no dependence on resuming a destroyed id) and the login
+		// form's CSRF token is persisted.
 		session_unset();
-		session_destroy();
+		session_regenerate_id(true);
 		header('Location: /index.php?err=badsession');
 		exit;
 	}

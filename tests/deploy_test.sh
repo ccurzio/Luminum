@@ -1790,6 +1790,38 @@ check "console: expired session bounced to login (302)" $([ "$code" = "302" ]; e
 check "console: expired session row removed" \
     $([ "$(dbq "select count(*) from AUTH.SESSION;")" -eq 0 ]; echo $?)
 
+# The user can log back in after a timeout: the login page the bounce lands
+# on carries a CSRF token that the login POST must verify. The token is
+# generated into the anonymous session at render time, so that session must
+# be live when the page is served - the timeout/logout paths rotate the
+# session id (session_regenerate_id) rather than destroy it, because a
+# destroyed session never saves $_SESSION data on shutdown and the first
+# login POST after the bounce would fail the CSRF gate.
+curl -k -s -o "$RUN/relogin-form.html" -b "$RUN/cookies" -c "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?err=badsession"
+RECSRF=$(grep -o 'name="csrf" value="[0-9a-f]\{64\}"' "$RUN/relogin-form.html" 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n1)
+check "console: post-timeout login page carries a CSRF token" $([ -n "$RECSRF" ]; echo $?)
+code=$(curl -k -s -o "$RUN/relogin.html" -w '%{http_code}' -b "$RUN/cookies" -c "$RUN/cookies" \
+    --data "username=lumadmin&password=$ADMINPASS&csrf=$RECSRF" \
+    "https://127.0.0.1:$WPORT/index.php")
+check "console: re-login after timeout succeeds" \
+    $([ "$code" = "200" ] && [ "$(dbq "select count(*) from AUTH.SESSION;")" -ge 1 ] \
+       && ! grep -q "sign-in request was invalid" "$RUN/relogin.html"; echo $?) "code: $code"
+
+# The same for the inactivity client's auto-logout path (?logout=1, what
+# layout/session.js navigates to at the deadline): the first login POST
+# after the logout must pass the CSRF gate.
+curl -k -s -o "$RUN/logout-form.html" -b "$RUN/cookies" -c "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?logout=1"
+LOCSRF=$(grep -o 'name="csrf" value="[0-9a-f]\{64\}"' "$RUN/logout-form.html" 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n1)
+check "console: post-logout login page carries a CSRF token" $([ -n "$LOCSRF" ]; echo $?)
+code=$(curl -k -s -o "$RUN/logout-relogin.html" -w '%{http_code}' -b "$RUN/cookies" -c "$RUN/cookies" \
+    --data "username=lumadmin&password=$ADMINPASS&csrf=$LOCSRF" \
+    "https://127.0.0.1:$WPORT/index.php")
+check "console: re-login after logout succeeds" \
+    $([ "$code" = "200" ] && [ "$(dbq "select count(*) from AUTH.SESSION;")" -ge 1 ] \
+       && ! grep -q "sign-in request was invalid" "$RUN/logout-relogin.html"; echo $?) "code: $code"
+
 echo "------------------------------------------------------------"
 if [ "$FAILURES" -gt 0 ]; then
     echo "FAILED: $FAILURES check(s) failed"

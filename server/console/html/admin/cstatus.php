@@ -414,8 +414,11 @@ function cstatusApply() {
 	cstatusOSBreakdown(visible);
 	cstatusStateBreakdown(visible);
 	cstatusVerBreakdown(visible);
+	// With no clients the version filter has no rows to offer (its rows are
+	// data-derived), so its label and table hide together. The OS and status
+	// filters keep their static rows (all zeros) and stay visible, label
+	// included.
 	var empty = cstatusData.count === 0;
-	document.getElementById('statfilter').style.display = empty ? 'none' : '';
 	document.getElementById('verfilter').style.display = empty ? 'none' : '';
 	document.getElementById('vertable').style.display = empty ? 'none' : '';
 
