@@ -307,6 +307,51 @@ check("P2PTOKENS expiry matches the grant",
     defined $expires_epoch && defined $d->{exp} && abs($expires_epoch - $d->{exp}) <= 2,
     defined $row ? "expires=$row->{EXPIRES} exp=" . ($d->{exp} // "?") : "no row");
 
+# --- 1b. mint_grant: the per-package download timeout (docs/p2p.md 13) ---
+# The grant exp is max(GRANT_SECS, the package's download timeout), so a
+# large package on a slow link does not outlive the fixed 300 s grant.
+my $t1 = time();
+my @rt = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 42, pkgid => 7, os => "Linux", aid => "cmd-dt1",
+    server_ip => "10.0.0.1", download_timeout => 600, log => sub { },
+);
+check("mint_grant: a download timeout above the floor extends the grant",
+    $rt[0] == 1 && defined $rt[1]->{data}{exp}
+    && $rt[1]->{data}{exp} >= $t1 + 600 && $rt[1]->{data}{exp} <= $t1 + 605,
+    $rt[0] ? "exp=" . ($rt[1]->{data}{exp} // "?") : $rt[1]);
+my $t2 = time();
+my @rt2 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 42, pkgid => 7, os => "Linux", aid => "cmd-dt2",
+    server_ip => "10.0.0.1", download_timeout => 100, log => sub { },
+);
+check("mint_grant: a download timeout below the floor keeps the 300 s grant",
+    $rt2[0] == 1 && defined $rt2[1]->{data}{exp}
+    && $rt2[1]->{data}{exp} >= $t2 + 300 && $rt2[1]->{data}{exp} <= $t2 + 305,
+    $rt2[0] ? "exp=" . ($rt2[1]->{data}{exp} // "?") : $rt2[1]);
+my $t3 = time();
+my @rt3 = Luminum::P2P::mint_grant(
+    contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
+    uid => 42, pkgid => 7, os => "Linux", aid => "cmd-dt3",
+    server_ip => "10.0.0.1", log => sub { },
+);
+check("mint_grant: no download timeout keeps the 300 s grant",
+    $rt3[0] == 1 && defined $rt3[1]->{data}{exp}
+    && $rt3[1]->{data}{exp} >= $t3 + 300 && $rt3[1]->{data}{exp} <= $t3 + 305,
+    $rt3[0] ? "exp=" . ($rt3[1]->{data}{exp} // "?") : $rt3[1]);
+
+# The timeout parser (the "NNN"+"S"/"M" form the package form uses).
+check("timeout_secs: '2M' is 120 s", Luminum::P2P::timeout_secs("2M") == 120, "got " . (Luminum::P2P::timeout_secs("2M") // "undef"));
+check("timeout_secs: '30S' is 30 s", Luminum::P2P::timeout_secs("30S") == 30, "got " . (Luminum::P2P::timeout_secs("30S") // "undef"));
+check("timeout_secs: '999S' is 999 s", Luminum::P2P::timeout_secs("999S") == 999, "got " . (Luminum::P2P::timeout_secs("999S") // "undef"));
+check("timeout_secs: '10M' is 600 s", Luminum::P2P::timeout_secs("10M") == 600, "got " . (Luminum::P2P::timeout_secs("10M") // "undef"));
+check("timeout_secs: an invalid value is undef", !defined Luminum::P2P::timeout_secs("abc"), "not undef");
+check("timeout_secs: a leading zero is undef", !defined Luminum::P2P::timeout_secs("02M"), "not undef");
+check("timeout_secs: a four-digit value is undef", !defined Luminum::P2P::timeout_secs("1000M"), "not undef");
+check("timeout_secs: an empty string is undef", !defined Luminum::P2P::timeout_secs(""), "not undef");
+check("timeout_secs: undef is undef", !defined Luminum::P2P::timeout_secs(undef), "not undef");
+
 # --- 2. mint_grant failures ------------------------------------------------------
 @r = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,

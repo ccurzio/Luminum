@@ -41,7 +41,9 @@ use Luminum::Cert;
 
 our $VERSION = "0.0.1";
 
-# Grant lifetime (protocol 9.3 v1.1): 300 s, fixed.
+# Grant lifetime floor (protocol 9.3 v1.1, docs/p2p.md 13): 300 s. The grant
+# exp is max(GRANT_SECS, the package's download timeout) so a large package
+# on a slow link does not outlive the grant and re-mint until deadline.
 use constant GRANT_SECS => 300;
 # Maximum raw chunk on the data channel (docs/p2p.md 6): 1 MiB.
 use constant CHUNK_SIZE => 1024 * 1024;
@@ -53,20 +55,34 @@ use constant PPORT => 10464;
 use constant CONNECT_TIMEOUT_SECS => 30;
 use constant IO_TIMEOUT_SECS => 60;
 
+# Parse the package download timeout (docs/p2p.md 13) - a "NNN"+"S"/"M"
+# string in the same form the sensor timeout uses (e.g. "2M" = 120 s,
+# "30S" = 30 s). Returns the value in seconds, or undef when the string is
+# not a valid timeout (the caller falls back to GRANT_SECS).
+sub timeout_secs {
+	my ($s) = @_;
+	return undef unless defined $s && $s =~ /^([1-9][0-9]{0,2})([SM])$/;
+	my ($n, $unit) = ($1, $2);
+	return $unit eq "M" ? $n * 60 : $n;
+}
+
 # --- Grant minting ------------------------------------------------------------
 
 # Mint a transfer grant for one deploy target (docs/p2p.md 5, 7.1).
 #
 #   mint_grant(contentdbh => ..., dbh => ..., seed => ..., uid => ...,
 #              pkgid => ..., os => ..., aid => ..., server_ip => ...,
-#              sources => \@sources, log => ...)
+#              sources => \@sources, download_timeout => $secs, log => ...)
 #
 # $dbh is the CLIENTS database (P2PTOKENS), $contentdbh the CONTENT
 # database (PKGFILES, FILES). $sources is the ordered source list (the
 # output of select_sources): up to two peer entries followed by the server
 # entry (uid 0). When it is absent or empty the seed form is minted - a
 # single server entry (uid 0, the server's address, port 10704) - which is
-# the Phase 3 behavior and the fallback when no peer qualifies. Returns
+# the Phase 3 behavior and the fallback when no peer qualifies.
+# $download_timeout is the package's download timeout in seconds
+# (docs/p2p.md 13); the grant exp is max(GRANT_SECS, $download_timeout) so
+# a large package on a slow link does not outlive the grant. Returns
 # (1, $grant_env, $token) on success or (0, $reason) when the package has
 # no files attached for the OS.
 sub mint_grant {
@@ -96,7 +112,12 @@ sub mint_grant {
 	return (0, "no files attached to package $pkgid for OS $os") unless @files;
 
 	my $ts = time();
-	my $exp = $ts + GRANT_SECS;
+	# The grant lifetime is the floor (GRANT_SECS) or the package's download
+	# timeout, whichever is longer (docs/p2p.md 13).
+	my $lifetime = GRANT_SECS;
+	$lifetime = $a{download_timeout}
+		if defined $a{download_timeout} && $a{download_timeout} > $lifetime;
+	my $exp = $ts + $lifetime;
 	my $token = Luminum::Protocol::new_uuid4();
 	# The ordered source list: the caller's selection (peers + server) or,
 	# when none was supplied, the seed form (the server entry alone).

@@ -657,12 +657,19 @@ sub _pump_outbox {
 				server_ip => $ssl ? $ssl->{server_ip} : undef,
 				exclude => $exclude, log => $log,
 			);
+			# The package's download timeout (docs/p2p.md 13): the grant
+			# lifetime is max(GRANT_SECS, this) so a large package on a slow
+			# link does not outlive the grant and re-mint until deadline. A
+			# missing value (no row, an empty/invalid string, or a database
+			# without the column) falls back to the 300 s floor.
+			my @dtrow = _dbh($contentdb)->selectrow_array("select DOWNLOADTIMEOUT from PACKAGES where ID = ?", undef, $pkgid);
+			my $download_timeout = Luminum::P2P::timeout_secs($dtrow[0]);
 			my ($mok, $grant, $token) = Luminum::P2P::mint_grant(
 				contentdbh => _dbh($contentdb), dbh => $dbh, seed => $seed,
 				uid => $target, pkgid => $pkgid, os => $os,
 				aid => $aid,
 				server_ip => $ssl ? $ssl->{server_ip} : undef,
-				sources => $sources, log => $log,
+				sources => $sources, download_timeout => $download_timeout, log => $log,
 				);
 			unless ($mok) {
 				$dbh->do("update COMMANDS set STATUS = 'EXPIRED' where ID = ?", undef, $id);

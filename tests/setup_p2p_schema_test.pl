@@ -231,6 +231,22 @@ check("AID migration: AID column present",
     column_type("CLIENTS", "P2PTOKENS", "AID") eq "char(36)",
     "type=[" . column_type("CLIENTS", "P2PTOKENS", "AID") . "]");
 
+# 4. PACKAGES predates the DOWNLOADTIMEOUT column (a pre-download-timeout
+#    install) -> the migration adds it. Simulate by dropping the column the
+#    fresh install just created, then re-running the installer.
+#
+$out = `$cli -S $sock -u root -ptestrootpw -e "ALTER TABLE CONTENT.PACKAGES DROP COLUMN DOWNLOADTIMEOUT" 2>&1`;
+check("PACKAGES.DOWNLOADTIMEOUT dropped to simulate a pre-download-timeout install", $? == 0, $out);
+skip_all("could not drop PACKAGES.DOWNLOADTIMEOUT: $out") unless $? == 0;
+
+($rc, $o) = run_setup("$tmp/root4", "lumpp4");
+check("DOWNLOADTIMEOUT migration: install succeeds", $rc == 0, $o);
+check("DOWNLOADTIMEOUT migration: column added is logged",
+    $o =~ /CONTENT\.PACKAGES: added missing column DOWNLOADTIMEOUT/, $o);
+check("DOWNLOADTIMEOUT migration: column present",
+    column_type("CONTENT", "PACKAGES", "DOWNLOADTIMEOUT") eq "tinytext",
+    "type=[" . column_type("CONTENT", "PACKAGES", "DOWNLOADTIMEOUT") . "]");
+
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";
 if ($FAILURES) {

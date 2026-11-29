@@ -333,6 +333,9 @@ sub run {
 	unless (migrate_p2p_tokens($dbh, $log)) {
 		return $fail->("CLIENTS.P2PTOKENS migration failed");
 		}
+	unless (migrate_packages_download_timeout($dbh, $log)) {
+		return $fail->("CONTENT.PACKAGES migration failed");
+		}
 	unless (migrate_commands($dbh, $log)) {
 		return $fail->("CLIENTS.COMMANDS migration failed");
 		}
@@ -1322,6 +1325,24 @@ sub migrate_p2p_tokens {
 	my $rc = eval { $dbh->do("alter table CLIENTS.P2PTOKENS add AID char(36) NOT NULL DEFAULT ''"); 1 };
 	unless ($rc) { $log->("  CLIENTS.P2PTOKENS migration failed for AID: $@"); return 0; }
 	$log->("  CLIENTS.P2PTOKENS: added missing column AID");
+	return 1;
+	}
+
+# PACKAGES.DOWNLOADTIMEOUT (the per-package download timeout, docs/p2p.md 13)
+# was added after the first P2P installs: the grant lifetime is now
+# max(300 s, the package's download timeout) so a large package on a slow
+# link does not outlive the fixed 300 s grant and re-mint until deadline.
+# The value is a string in the same "NNN"+"S"/"M" form the sensor timeout
+# uses (e.g. "2M" = 120 s); pre-existing packages default to "2M".
+#
+sub migrate_packages_download_timeout {
+	my ($dbh, $log) = @_;
+	my ($have) = map { $_->[0] }
+		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CONTENT' and TABLE_NAME = 'PACKAGES' and COLUMN_NAME = 'DOWNLOADTIMEOUT'}) || [] };
+	return 1 if defined $have; # column already present: nothing to do
+	my $rc = eval { $dbh->do("alter table CONTENT.PACKAGES add DOWNLOADTIMEOUT tinytext NOT NULL DEFAULT '2M'"); 1 };
+	unless ($rc) { $log->("  CONTENT.PACKAGES migration failed for DOWNLOADTIMEOUT: $@"); return 0; }
+	$log->("  CONTENT.PACKAGES: added missing column DOWNLOADTIMEOUT");
 	return 1;
 	}
 

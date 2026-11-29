@@ -259,8 +259,9 @@ validate a grant.
 - The grant covers **one package revision for one OS** — the full per-file list, so
   a multi-file package is one grant and one connection per source attempt, not N
   connections per file.
-- `exp` = `ts` + 300 s (same 5-minute lifetime as §8.3 data tokens); see §13 on
-  raising it for large packages.
+- `exp` = `ts` + max(300 s, the package's Download Timeout) — the 300 s floor
+  (same 5-minute lifetime as §8.3 data tokens) is raised for large packages;
+  see §13.
 - `token` is single-use per grant (one completed transfer session; the requester
   may walk the source list with it, §6.1) and tracked server-side (§7.3).
 - `aid` is the deploy command's action id, carried in the grant so the
@@ -286,7 +287,8 @@ the grant form, including the server-seeded case, so there is one token mechanis
 
 1. Console queues a `deploy` for target set T (existing outbox flow).
 2. For each target, the broker resolves a source (§7.1) and mints a grant
-   (new token, `exp` = now + 300 s), recording it in `CLIENTS.P2PTOKENS`.
+   (new token, `exp` = now + max(300 s, the package's Download Timeout)),
+   recording it in `CLIENTS.P2PTOKENS`.
 3. The grant is embedded in that target's `deploy` command data.
 4. The requester presents it to the first source in the list (§6). The source
    verifies it (§5.3) and serves the session.
@@ -701,27 +703,34 @@ end-to-end by `tests/p2p_seed_test.sh` (deploy command → grant mint → push o
 
 ---
 
-## 13. Open items
+## 13. Open items (resolved)
 
-1. **`certrenew` vs. forced re-registration on upgrade** — design recommends
-   `certrenew` (§8.3); needs confirmation.
-2. **Piece-level trigger** — transfer depth is decided as file-level,
+1. **`certrenew` vs. forced re-registration on upgrade** — resolved:
+   `certrenew` (§8.3). The broker's `certrenew` branch and the client's
+   startup re-issue path landed in Phase 2, so an endpoint registered before
+   P2P obtains its client certificate without a full re-registration.
+2. **Piece-level trigger** — resolved for v1: transfer depth is file-level,
    piece-ready (§1). If ~1 GB packages show single-source strain (slow uplinks,
    mid-transfer source death), v2 adds per-piece SHA-256 in the grant,
    have-bitfield exchange, and parallel multi-source piece fetch as a minor
    protocol version; the grant/manifest structure is already reserved for it.
-3. **Source selection policy** — v1: least-recently-selected, top two candidates
-   + server entry in the grant; same-subnet preference and per-client serving
-   rate caps are v2.
-4. **Serving concurrency** — v1 fixes 1 concurrent session per client; a config
-   key (`P2PSEEDMAX`?) only if operators ask for more.
-5. **Non-package files** — the grant mechanism is file-set-generic, but v1 mints
-   grants only for package deploys. Ad-hoc "send this file to that client" would
-   be a thin console feature on the same machinery, deferred.
-6. **Grant lifetime vs. the source walk** — 300 s matches §8.3, but with ~1 GB
-   packages a walk across the source list can outlive 300 s on slow links. The
-   grant `exp` should be the larger of 300 s and the package Download Timeout
-   (open).
+3. **Source selection policy** — resolved for v1: least-recently-selected, top
+   two candidates + server entry in the grant. Same-subnet preference and
+   per-client serving rate caps are v2.
+4. **Serving concurrency** — resolved for v1: 1 concurrent session per client;
+   a config key (`P2PSEEDMAX`?) only if operators ask for more.
+5. **Non-package files** — resolved for v1: the grant mechanism is
+   file-set-generic, but v1 mints grants only for package deploys. Ad-hoc "send
+   this file to that client" would be a thin console feature on the same
+   machinery, deferred.
+6. **Grant lifetime vs. the source walk** — resolved: the grant `exp` is the
+   larger of 300 s and the package's Download Timeout. `CONTENT.PACKAGES`
+   carries a `DOWNLOADTIMEOUT` column (the same `"NNN"+"S"/"M"` form the sensor
+   timeout uses, e.g. `"2M"` = 120 s, default `"2M"`); the worker reads it for
+   the deploy target's package, parses it to seconds, and `mint_grant` sets
+   `exp = now + max(GRANT_SECS, download_timeout)`. A large package on a slow
+   link therefore does not outlive the grant and re-mint until deadline. (The
+   package form's Download Timeout field is now persisted to this column.)
 
 ---
 
