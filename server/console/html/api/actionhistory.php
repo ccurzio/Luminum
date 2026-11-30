@@ -44,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 
 $only = (isset($_GET['action']) && is_string($_GET['action']) && $_GET['action'] !== '') ? $_GET['action'] : '';
 if ($only !== '' && !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $only)) {
-	$only = ''; // an invalid id matches nothing
+	$only = ''; // a malformed id is treated as no filter (the full list)
 }
 
 $start = microtime(true);
