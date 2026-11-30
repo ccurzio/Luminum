@@ -37,6 +37,7 @@ DBSOCK=/tmp/mysqld.sock
 # High IDs keep the seeded rows clear of any real data in a shared test DB.
 UID_ADMIN=980301
 UID_OK=980401
+UID_OK2=980403
 UID_DEACT=980402
 SID_ADMIN="deplo${UID_ADMIN}a"
 SID="deplosid"
@@ -62,8 +63,8 @@ cleanup() {
     mysql --socket="$DBSOCK" -u root -e \
         "delete from AUTH.SESSION where SID = '$SID_ADMIN';
          delete from AUTH.USERS where ID = $UID_ADMIN;
-         delete from CLIENTS.STATUS where ID in ($UID_OK,$UID_DEACT);
-         delete from CLIENTS.COMMANDS where TARGET in ('$UID_OK','$UID_DEACT') and ACTION='deploy';
+         delete from CLIENTS.STATUS where ID in ($UID_OK,$UID_OK2,$UID_DEACT);
+         delete from CLIENTS.COMMANDS where TARGET in ('$UID_OK','$UID_OK2','$UID_DEACT') and ACTION='deploy';
          delete from CONTENT.PKGFILES where PKGID in ($PKG_OK,$PKG_NOOS);
          delete from CONTENT.PACKAGES where ID in ($PKG_OK,$PKG_NOOS);
          drop user if exists '${DBUSER:-deployst}'@'localhost';" 2>/dev/null
@@ -146,6 +147,8 @@ dbq "use AUTH;
        ACTION tinytext not null,
        DATA text default null,
        QID char(36) not null,
+       BATCH char(36) default null,
+       USERID int(20) default null,
        STATUS tinytext not null default 'PENDING',
        CREATED datetime not null,
        SENT datetime default null,
@@ -154,6 +157,12 @@ dbq "use AUTH;
        primary key (ID),
        key IDX_COMMANDS_STATUS (STATUS)
      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_general_ci;
+     set @cmds_mig = (select if(count(*) = 0,
+       'alter table COMMANDS add BATCH char(36) default null after QID, add USERID int(20) default null after BATCH',
+       'select 1')
+       from information_schema.COLUMNS
+       where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'BATCH');
+     prepare cmds_ps from @cmds_mig; execute cmds_ps; deallocate prepare cmds_ps;
      create table if not exists P2PTRANSFERS (
        ID int(20) not null auto_increment,
        AID char(36) not null,
@@ -168,11 +177,12 @@ dbq "use AUTH;
        primary key (ID),
        unique key UQ_P2PTRANSFERS (AID,UID,FILEID)
      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_general_ci;
-     delete from STATUS where ID in ($UID_OK,$UID_DEACT);
-     delete from COMMANDS where TARGET in ('$UID_OK','$UID_DEACT') and ACTION='deploy';
-     delete from P2PTRANSFERS where UID in ($UID_OK,$UID_DEACT);
+     delete from STATUS where ID in ($UID_OK,$UID_OK2,$UID_DEACT);
+     delete from COMMANDS where TARGET in ('$UID_OK','$UID_OK2','$UID_DEACT') and ACTION='deploy';
+     delete from P2PTRANSFERS where UID in ($UID_OK,$UID_OK2,$UID_DEACT);
      insert into STATUS (ID,HOSTNAME,IPV4,OSPLATFORM,OSRELEASE,CLIENTVER,CSTATE,REGDATE)
        values ($UID_OK,'deploy-ok-host','10.0.0.1','Linux','Debian 12','0.1.0','OK',now()),
+              ($UID_OK2,'deploy-ok2-host','10.0.0.3','Linux','Debian 12','0.1.0','OK',now()),
               ($UID_DEACT,'deploy-deact-host','10.0.0.2','Linux','Debian 12','0.1.0','DEACT',now());
      use CONTENT;
      create table if not exists PACKAGES (
@@ -359,70 +369,64 @@ check "the row carries LUMY=core and the pkgid DATA" \
     $([ "$(dbq "select if(LUMY='core' and DATA like '%\"pkgid\":$PKG_OK%','yes','no') from CLIENTS.COMMANDS where TARGET='$UID_OK' and ACTION='deploy';")" = "yes" ]; echo $?)
 check "the row carries a fresh QID (UUIDv4)" \
     $([ -n "$(dbq "select QID from CLIENTS.COMMANDS where TARGET='$UID_OK' and ACTION='deploy' and QID regexp '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$';")" ]; echo $?)
+check "a deploy without a batch is its own action (BATCH = its QID)" \
+    $([ "$(dbq "select if(BATCH = QID, 'yes', 'no') from CLIENTS.COMMANDS where TARGET='$UID_OK' and ACTION='deploy';")" = "yes" ]; echo $?)
+check "the row carries the enqueuing user (USERID = the console user)" \
+    $([ "$(dbq "select USERID from CLIENTS.COMMANDS where TARGET='$UID_OK' and ACTION='deploy';")" = "$UID_ADMIN" ]; echo $?)
 
-# --- the deploy progress API ----------------------------------------------------
+# --- the action history API (per-endpoint status, ?action= details) --------------
 # The enqueued command's QID is the grant's aid; seed a P2PTRANSFERS row for
 # it (as the broker's worker would from a p2p_progress report) and verify the
-# API serves the per-file progress joined to the file name.
+# API serves the action's derived statuses: the endpoint's status folded from
+# the transfer rows (FETCHING -> Downloading), the action's New/Open/Complete
+# status, the issuer (the enqueuing console user), and the per-endpoint list
+# (the Action Info details page's data, served by the same endpoint narrowed
+# with ?action=).
 DEPLOY_QID=$(dbq "select QID from CLIENTS.COMMANDS where TARGET='$UID_OK' and ACTION='deploy';")
-dbq "insert into CONTENT.FILES (ID,SHA256,SIZE,NAME,VIA,STAGED) values (1,repeat('a',64),2048,'app/bin/run','http',now()) on duplicate key update NAME='app/bin/run';"
 dbq "insert into CLIENTS.P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values ('$DEPLOY_QID',$UID_OK,1,'FETCHING',1024,2048,0,now()) on duplicate key update STATE='FETCHING',RECEIVED=1024,TOTAL=2048,SRCUID=0;"
-code=$(curl -s -o "$SCRATCH/progress.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/deployprogress.php")
-check "progress API renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
-python3 - "$SCRATCH/progress.json" "$DEPLOY_QID" "$UID_OK" <<'EOF'
-import json, sys
-data = json.load(open(sys.argv[1]))
-aid, uid = sys.argv[2], int(sys.argv[3])
-d = next((x for x in data["deploys"] if x["aid"] == aid), None)
-assert d is not None, "deploy missing from progress API"
-assert d["uid"] == uid, d
-assert d["hostname"] == "deploy-ok-host", d
-assert d["package"] == "Deploy OK Pkg", d
-assert d["pkgid"] == int("980501"), d
-assert len(d["files"]) == 1, d
-f = d["files"][0]
-assert f["name"] == "app/bin/run", f
-assert f["state"] == "FETCHING", f
-assert f["received"] == 1024 and f["total"] == 2048, f
-assert f["srcuid"] == 0, f
-assert f["err"] is None, f
-EOF
-check "progress API carries the per-file progress joined to the file name" $? "$(cat "$SCRATCH/progress.json")"
-code=$(curl -s -o "$SCRATCH/progress-aid.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/deployprogress.php?aid=$DEPLOY_QID")
-check "progress API ?aid= renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
-check "progress API ?aid= narrows to the named deploy" \
-    $([ "$(python3 -c "import json;print(json.load(open('$SCRATCH/progress-aid.json'))['count'])")" = "1" ] \
-        && grep -q "$DEPLOY_QID" "$SCRATCH/progress-aid.json"; echo $?)
-code=$(curl -s -o "$SCRATCH/progress-post.json" -w '%{http_code}' -b "$JAR_ADMIN" -X POST "$BASE/api/deployprogress.php")
-check "progress API rejects POST (405)" $([ "$code" = "405" ]; echo $?) "got: $code"
-
-# --- the action history API -------------------------------------------------------
-# The enqueued deploy (QID = DEPLOY_QID) is a root action; its P2PTRANSFERS
-# row (FETCHING, seeded above) makes the overall status IN PROGRESS.
 code=$(curl -s -o "$SCRATCH/ah.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php")
 check "action history API renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
 python3 - "$SCRATCH/ah.json" "$DEPLOY_QID" "$UID_OK" <<'EOF'
 import json, sys
 data = json.load(open(sys.argv[1]))
 aid, uid = sys.argv[2], int(sys.argv[3])
-a = next((x for x in data["actions"] if x["qid"] == aid), None)
+a = next((x for x in data["actions"] if x["action"] == aid), None)
 assert a is not None, "deploy missing from action history"
 assert a["uid"] == uid, a
 assert a["hostname"] == "deploy-ok-host", a
+assert a["endpoints"] == 1, a
 assert a["package"] == "Deploy OK Pkg", a
+assert a["pkgid"] == int("980501"), a
 assert a["status"] == "IN PROGRESS", a
+assert a["actionstatus"] == "Open", a
+assert a["issuer"] == "deployadmin", a
+assert a["interval"] is None and a["distribute"] is None and a["description"] is None, a
 assert a["reroutes"] == 0, a
 assert a["source"] is None, a
 assert a["created"] and a["created"].count("-") == 2, a
+assert len(a["endpointlist"]) == 1, a
+e = a["endpointlist"][0]
+assert e["uid"] == uid, e
+assert e["hostname"] == "deploy-ok-host", e
+assert e["status"] == "Downloading", e
 EOF
-check "action history carries the root deploy with the derived status" $? "$(cat "$SCRATCH/ah.json")"
+check "action history carries the derived statuses, the issuer, and the per-endpoint list" $? "$(cat "$SCRATCH/ah.json")"
+code=$(curl -s -o "$SCRATCH/ah-action.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php?action=$DEPLOY_QID")
+check "action history ?action= renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "action history ?action= narrows to the named action" \
+    $([ "$(python3 -c "import json;print(json.load(open('$SCRATCH/ah-action.json'))['count'])")" = "1" ] \
+        && grep -q "$DEPLOY_QID" "$SCRATCH/ah-action.json"; echo $?)
+code=$(curl -s -o "$SCRATCH/ah-action-unknown.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php?action=00000000-0000-4000-8000-000000000000")
+check "action history ?action= with an unknown id returns no actions" \
+    $([ "$code" = "200" ] && [ "$(python3 -c "import json;print(json.load(open('$SCRATCH/ah-action-unknown.json'))['count'])")" = "0" ]; echo $?) "got: $code $(cat "$SCRATCH/ah-action-unknown.json")"
 
 # A re-route (DATA.parent = the root's QID) is folded under the original: it
-# is not a separate row, the re-route count is 1, and its (newer) transfer row
-# for the file determines the per-file status (the most recent attempt wins) -
-# here DONE, so the overall status is DONE and the end date is set.
+# is not a separate action, the re-route count is 1, and its (newer) transfer
+# row for the file determines the endpoint's status (the most recent attempt
+# wins) - here DONE, so the endpoint is Completed, the action is Complete,
+# and the end date is set.
 REROUTE_QID="11111111-2222-4333-8444-555566667777"
-dbq "insert into CLIENTS.COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ('$SID_ADMIN','$UID_OK','core','deploy','{\"pkgid\": $PKG_OK, \"parent\": \"$DEPLOY_QID\"}','$REROUTE_QID','PENDING',now());"
+dbq "insert into CLIENTS.COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,BATCH,USERID,STATUS,CREATED) values ('$SID_ADMIN','$UID_OK','core','deploy','{\"pkgid\": $PKG_OK, \"parent\": \"$DEPLOY_QID\"}','$REROUTE_QID','$DEPLOY_QID',$UID_ADMIN,'PENDING',now());"
 dbq "insert into CLIENTS.P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values ('$REROUTE_QID',$UID_OK,1,'DONE',2048,2048,0,now()) on duplicate key update STATE='DONE',RECEIVED=2048,TOTAL=2048,SRCUID=0;"
 code=$(curl -s -o "$SCRATCH/ah2.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php")
 check "action history API re-renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
@@ -430,17 +434,57 @@ python3 - "$SCRATCH/ah2.json" "$DEPLOY_QID" "$REROUTE_QID" <<'EOF'
 import json, sys
 data = json.load(open(sys.argv[1]))
 root, rr = sys.argv[2], sys.argv[3]
-qids = [x["qid"] for x in data["actions"]]
-assert root in qids, "root deploy missing"
-assert rr not in qids, "re-route must be folded under the original, not a separate row"
-a = next(x for x in data["actions"] if x["qid"] == root)
+aids = [x["action"] for x in data["actions"]]
+assert root in aids, "root deploy missing"
+assert rr not in aids, "re-route must be folded under the original, not a separate action"
+a = next(x for x in data["actions"] if x["action"] == root)
 assert a["reroutes"] == 1, a
 assert a["status"] == "DONE", a
+assert a["actionstatus"] == "Complete", a
 assert a["source"] == 0, a
 assert a["ended"] is not None, a
-assert len(a["files"]) == 1 and a["files"][0]["state"] == "DONE", a
+assert len(a["endpointlist"]) == 1 and a["endpointlist"][0]["status"] == "Completed", a
 EOF
-check "action history folds the re-route under the original (status DONE, reroutes 1)" $? "$(cat "$SCRATCH/ah2.json")"
+check "action history folds the re-route under the original (Complete, reroutes 1)" $? "$(cat "$SCRATCH/ah2.json")"
+
+# A fan-out deploy (the console's multi-select: one POST per endpoint, all
+# carrying the same batch UUID) is one action with N endpoints: the API
+# groups the rows under the batch, shows "N endpoints", and lists every
+# endpoint (both still Waiting - no transfer report has landed).
+FANOUT_BATCH="22222222-3333-4444-8555-666677778888"
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"batch\": \"$FANOUT_BATCH\"}")
+check "fan-out deploy 1 accepted (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK2\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"batch\": \"$FANOUT_BATCH\"}")
+check "fan-out deploy 2 accepted (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+check "both fan-out rows carry the shared BATCH" \
+    $([ "$(dbq "select count(*) from CLIENTS.COMMANDS where ACTION='deploy' and BATCH='$FANOUT_BATCH';")" = "2" ]; echo $?)
+code=$(curl -s -o "$SCRATCH/ah3.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php")
+check "action history API re-renders after the fan-out (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+python3 - "$SCRATCH/ah3.json" "$FANOUT_BATCH" "$UID_OK" "$UID_OK2" <<'EOF'
+import json, sys
+data = json.load(open(sys.argv[1]))
+batch, uid1, uid2 = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+a = next((x for x in data["actions"] if x["action"] == batch), None)
+assert a is not None, "fan-out action missing"
+assert a["endpoints"] == 2, a
+assert a["hostname"] == "2 endpoints", a
+assert a["uid"] is None, a
+assert a["status"] == "PENDING", a
+assert a["actionstatus"] == "New", a
+assert a["issuer"] == "deployadmin", a
+es = {e["uid"]: e for e in a["endpointlist"]}
+assert set(es) == {uid1, uid2}, a
+assert es[uid1]["hostname"] == "deploy-ok-host", a
+assert es[uid2]["hostname"] == "deploy-ok2-host", a
+assert all(e["status"] == "Waiting" for e in es.values()), a
+EOF
+check "the fan-out is one action with two Waiting endpoints" $? "$(cat "$SCRATCH/ah3.json")"
+code=$(curl -s -o "$SCRATCH/ah3-action.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php?action=$FANOUT_BATCH")
+check "action history ?action= narrows to the fan-out action" \
+    $([ "$code" = "200" ] && [ "$(python3 -c "import json;print(json.load(open('$SCRATCH/ah3-action.json'))['count'])")" = "1" ] \
+        && grep -q "$FANOUT_BATCH" "$SCRATCH/ah3-action.json"; echo $?) "got: $code"
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"batch\": \"not-a-uuid\"}")
+check "a deploy with an invalid batch is rejected (400)" $([ "$code" = "400" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
 code=$(curl -s -o "$SCRATCH/ah-post.json" -w '%{http_code}' -b "$JAR_ADMIN" -X POST "$BASE/api/actionhistory.php")
 check "action history API rejects POST (405)" $([ "$code" = "405" ]; echo $?) "got: $code"
 

@@ -443,8 +443,9 @@ sent peer grants. The server itself is always a valid source regardless.
 deploy, endpoint, and file — upserted on each report): `STATE`, `RECEIVED`,
 `TOTAL`, `SRCUID`, `TS`. Terminal reports set `STATE` = `DONE` / `FAILED` (with
 `ERR` on failure) and carry total bytes + duration for the action history. The
-console's deploy status view polls this table live (the query-results polling
-pattern) and renders, per deploy: endpoints done, in flight (with per-endpoint
+console's action info view (the Action History "Get Info" details page,
+`api/actionhistory.php?qid=`) polls this table live (the query-results polling
+pattern) and renders, per action: endpoints done, in flight (with per-endpoint
 progress and current source), waiting, and failed. Stale rows (in flight but no
 report for 3× the report interval, or past the command deadline) are marked
 `FAILED` / `TIMEDOUT` by the broker sweep.
@@ -682,22 +683,30 @@ command's QID), the packages listing API (`api/packages.php` — the catalog wit
 each package's deployable OSes from the distinct `PKGFILES.OS` values), the
 deploy dialog in the Client Status page (the "Deploy Action" button opens the
 console's forced-focus overlay with a package select, then queues one deploy
-command per selected UID — the fan-out the single-endpoint grant requires), the
-live Deploy Status page (`admin/deployprogress.php` + `api/deployprogress.php`
-— one row per (deploy, file) from `P2PTRANSFERS`, polled every second while a
-deploy is in flight, with STATE, a RECEIVED/TOTAL progress bar, the current
-source (SRCUID, 0 = the server), and ERR), and the action history wiring
-(`admin/actionhistory.php` + `api/actionhistory.php` — one row per root deploy,
-with a re-route chain grouped under the original via the `DATA.parent` the
-broker's `reroute` now records, the overall transfer status derived from the
-per-endpoint `P2PTRANSFERS` rows (the most recent attempt per file wins, closed
-to DONE/FAILED/TIMEDOUT), the re-route count, the serving source, and the
-start/end/last-modification dates). The broker's `reroute` gained the `parent`
+command per selected UID — the fan-out the single-endpoint grant requires), and
+the action history wiring (`admin/actionhistory.php` + `api/actionhistory.php`
+— one row per root deploy, with a re-route chain grouped under the original via
+the `DATA.parent` the broker's `reroute` now records, the overall transfer
+status derived from the per-endpoint `P2PTRANSFERS` rows (the most recent
+attempt per file wins, closed to DONE/FAILED/TIMEDOUT), the re-route count, the
+serving source, the start/end/last-modification dates, and the per-endpoint,
+per-file transfer status (STATE, RECEIVED/TOTAL, the current source SRCUID — 0
+is the server — and ERR) joined to the file name and endpoint). The live
+progress view originally landed as a standalone Deploy Status page
+(`admin/deployprogress.php` + `api/deployprogress.php` — one row per (deploy,
+file) from `P2PTRANSFERS`, polled every second while a deploy is in flight); it
+was later folded into the action history: the page and its API were removed and
+the per-file progress moved to the action info details page
+(`admin/actioninfo.php`, served by `api/actionhistory.php?qid=` — the action's
+per-endpoint, per-file progress with a RECEIVED/TOTAL progress bar per file,
+polled every second while the action is in flight and every five seconds once
+it is done, reached from the Action History "Get Info" button enabled for
+exactly one selected action). The broker's `reroute` gained the `parent`
 field (the root deploy's QID, propagated through the chain) so the action
 history groups the chain under the original. Verified by
-`tests/console_deploy_test.sh` (the deploy gates, the packages API, the
-progress API, and the action history API including the re-route grouping) and
-the regression suite. Phase 5 (broker P2P)
+`tests/console_deploy_test.sh` (the deploy gates, the packages API, and the
+action history API including the per-file progress, the `?qid=` narrowing, and
+the re-route grouping) and the regression suite. Phase 5 (broker P2P)
 landed as: source selection (`Luminum::P2P::select_sources` — a candidate is an
 endpoint holding every file in the package's list for the OS (`PKGHOLDERS`),
 live (`CSTATE` OK, not `MISSING`), P2P-capable (`STATUS.P2P`), and not the

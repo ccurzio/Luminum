@@ -586,10 +586,11 @@ sub reroute {
 	# so the action history groups the whole chain under the original.
 	my %excl = map { 0 + ($_->{uid} // 0) => 1 } @peers;
 	my $root = (defined $aid && length $aid) ? $aid : undef;
+	my ($parent_data, $parent_batch, $parent_userid);
 	if (defined $aid && length $aid) {
-		my $csth = $dbh->prepare("select DATA from COMMANDS where QID = ?");
+		my $csth = $dbh->prepare("select DATA,BATCH,USERID from COMMANDS where QID = ?");
 		$csth->execute($aid);
-		my ($parent_data) = $csth->fetchrow_array();
+		($parent_data, $parent_batch, $parent_userid) = $csth->fetchrow_array();
 		if (defined $parent_data && length $parent_data) {
 			my $phash = eval { JSON::PP->new->utf8->decode($parent_data) };
 			if (ref($phash) eq "HASH") {
@@ -611,15 +612,17 @@ sub reroute {
 	# deduplicates by message id, so a re-route must not reuse the failed
 	# command's id); the same pkgid; the accumulated exclusion set; and the
 	# root deploy's QID (so the action history groups the chain under the
-	# original). The grant's aid defaults to this QID, so the replacement's
-	# progress rows are tracked under their own action id.
+	# original). The parent's BATCH and USERID are inherited, so the
+	# replacement stays in the same action under the same issuer. The
+	# grant's aid defaults to this QID, so the replacement's progress rows
+	# are tracked under their own action id.
 	my $new_qid = Luminum::Protocol::new_uuid4();
 	my %new_data = (pkgid => 0 + $pkgid, exclude_sources => \@exclude);
 	$new_data{parent} = $root if defined $root && length $root;
 	my $new_data_json = JSON::PP->new->utf8->canonical->encode(\%new_data);
 	unless ($dbh->do(
-		"insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values (?,?,?,?,?,?,?,now())",
-		undef, $sid, $requid, "core", "deploy", $new_data_json, $new_qid, "PENDING"
+		"insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,BATCH,USERID,STATUS,CREATED) values (?,?,?,?,?,?,?,?,?,now())",
+		undef, $sid, $requid, "core", "deploy", $new_data_json, $new_qid, $parent_batch, $parent_userid, "PENDING"
 	)) {
 		$log->("p2p: re-route for UID $uid failed to enqueue a deploy command: " . $dbh->errstr);
 		return (0, "enqueue failed");

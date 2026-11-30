@@ -222,11 +222,8 @@ TBD
 |&#9654; |*In Progress*  |P2P Comms                   |Setup and configuration of the peer-to-peer file transfer channel
 |&#10003;|**Completed**  |Message Format              |Develop the specific formatting for client and server messages                          |
 |&#10003;|**Completed**  |Message Validation          |Validity checking of client/server messages based on signature verification             |
-| --     |Not Started    |Message Decompression       |Expand received messages that arrive compressed                                         |
 |&#10003;|**Completed**  |Message Decryption          |Decrypt received messages that arrive encrypted                                         |
 |&#10003;|**Completed**  |Query Format                |Develop the specific format of server-actionable user information queries               |
-| --     |Not Started    |SMTP Server Configuration   |Setup and configuration of SMTP servers to be used by Luminum Server                    |
-| --     |Not Started    |SMTP Configuration Test     |Validate SMTP server configurations by performing connection tests                      |
 
 
 ### Broker Process
@@ -422,9 +419,8 @@ TBD
 |&#10003;|**Completed**  |Invalid Input Highlight     |Create stylesheet definitions highlighting fields with invalid values                   |
 |&#10003;|**Completed**  |Overlay Message             |Display a forced-focus message window above a full-screen overlay                       |
 |&#10003;|**Completed**  |Lumy Menus                  |Dynamically inject UI navigation header options for enabled Lumy modules                |
-|&#9654; |*In Progress*  |Asynchronous Content Updates|Routines to update page content without refreshing                                      |
+|&#10003;|**Completed**  |Asynchronous Content Updates|Routines to update page content without refreshing                                      |
 | --     |Not Started    |Stylesheet Consolidation    |Consolidate style definitions and eliminate redundancies                                |
-| --     |Not Started    |Per-User Stylesheets        |Support for user-defined stylesheets                                                    |
 | --     |Not Started    |Dark Mode                   |Create a standard stylesheet for dark mode                                              |
 
 
@@ -443,9 +439,9 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Settings Interface          |Present a user interface to view/modify account details                                 |
-|&#9654; |*In Progress*  |Authenticator 2FA Setup     |Authenticator-based two-factor Authentication setup process for users                   |
-|&#9654; |*In Progress*  |SMS 2FA Setup               |SMS-based two-factor Authentication setup process for users                             |
-|&#9654; |*In Progress*  |Email 2FA Setup             |Email-based two-factor Authentication setup process for users                           |
+| --     |Not Started    |Authenticator 2FA Setup     |Authenticator-based two-factor Authentication setup process for users                   |
+| --     |Not Started    |SMS 2FA Setup               |SMS-based two-factor Authentication setup process for users                             |
+| --     |Not Started    |Email 2FA Setup             |Email-based two-factor Authentication setup process for users                           |
 | --     |Not Started    |PassKey 2FA Setup           |PassKey setup process for users                                                         |
 | --     |Not Started    |Password Change             |Implement functions for user-initiated change of password                               |
 | --     |Not Started    |Timezone Select             |Implement functions for per-user timezone configuration                                 |
@@ -458,6 +454,7 @@ TBD
 | --     |Not Started    |Dark Mode                   |Routines allowing users to switch the UI appearance to a dark version                   |
 | --     |Not Started    |Date Format Support         |Routines to display date/time stamps in the user's preferred format                     |
 | --     |Not Started    |Timezone Support            |Implement system-wide routines to display the time in the user's timezone               |
+| --     |Not Started    |QuickQuery Support          |Allows users to save queries for quick access from the home dashboard                   |
 
 
 ### Administration
@@ -468,6 +465,7 @@ TBD
 |&#10003;|**Completed**  |Scheduled Actions           |Presents a table displaying information about current scheduled actions                 |
 |&#10003;|**Completed**  |Action History              |Presents a table displaying information about past actions                              |
 | --     |Not Started    |Computer Groups             |Presents a table displaying information about all computer groups                       |
+| --     |Not Started    |Storage Configuration       |User interface allowing administrators to manage storage targets                        |
 
 
 ### Content
@@ -515,6 +513,7 @@ TBD
 #### Information
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
+| --     |Not Started    |Home Dashboard              |Customizable default home page with systen overview and information                     |
 |&#10003;|**Completed**  |Luminum Information         |User interface to display general Luminum server information                            |
 |&#10003;|**Completed**  |CPU Information             |User interface to display server CPU information                                        |
 |&#10003;|**Completed**  |CPU Utilization             |Rolling line graph showing server CPU usage over the last 4 hours                       |
@@ -594,6 +593,8 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 | --     |Not Started    |Configuration               |User interface to configure Convey sources and destinations                             |
+| --     |Not Started    |SMTP Server Configuration   |Setup and configuration of SMTP servers to be used by Luminum Server                    |
+| --     |Not Started    |SMTP Configuration Test     |Validate SMTP server configurations by performing connection tests                      |
 </li>
 
 <li>

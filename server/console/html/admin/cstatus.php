@@ -280,6 +280,16 @@ function cstatusDeploy() {
 // fan-out the single-endpoint grant requires), then clear the selection and
 // refresh the table. A per-UID failure (e.g. the package has no files for
 // that endpoint's OS) is counted and reported; the rest still queue.
+// A UUIDv4 for the deploy's shared action id (crypto.randomUUID on a secure
+// origin, with a RFC 4122 v4 fallback for anything older).
+function cstatusUuid4() {
+	if (window.crypto && crypto.randomUUID) { return crypto.randomUUID(); }
+	return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+		var r = Math.random() * 16 | 0;
+		return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+	});
+}
+
 function cstatusDeployConfirm(uids, goBtn) {
 	var sel = document.getElementById('deploypkg');
 	var pkgid = sel ? parseInt(sel.value, 10) : NaN;
@@ -287,6 +297,10 @@ function cstatusDeployConfirm(uids, goBtn) {
 	if (goBtn) { goBtn.disabled = true; goBtn.textContent = 'Deploying...'; }
 	var overlay = document.getElementById('overlay');
 	var meta = document.querySelector('meta[name="csrf-token"]');
+	// One shared action id for the whole operation: the API stamps it on
+	// every per-UID row, so the action history shows this deploy as one
+	// action with N endpoints (the Action Info page's bar scale).
+	var batch = cstatusUuid4();
 	var pending = uids.length;
 	var failed = 0;
 	uids.forEach(function (uid) {
@@ -296,7 +310,7 @@ function cstatusDeployConfirm(uids, goBtn) {
 				'Content-Type': 'application/json',
 				'X-CSRF-Token': meta ? meta.content : ''
 			},
-			body: JSON.stringify({ target: uid, action: 'deploy', pkgid: pkgid })
+			body: JSON.stringify({ target: uid, action: 'deploy', pkgid: pkgid, batch: batch })
 		}).then(function (resp) {
 			return resp.json().then(function (data) {
 				if (!resp.ok || !data.ok) { failed++; }

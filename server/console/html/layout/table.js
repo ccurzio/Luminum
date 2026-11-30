@@ -325,7 +325,8 @@
 		setSortMarkers(tableEl, state.sort);
 	}
 
-	// Poll a JSON endpoint on an interval. Returns { stop, refresh }.
+	// Poll a JSON endpoint on an interval. Returns { stop, refresh,
+	// setInterval }.
 	function poll(url, opts) {
 		opts = opts || {};
 		var interval = opts.interval || 5000;
@@ -353,7 +354,11 @@
 			stop: function () { active = false; if (timer) { clearTimeout(timer); } },
 			// Returns the fetch promise (or undefined when stopped) so callers
 			// can tell when the reload has settled.
-			refresh: function () { if (active) { return fetchOnce(); } }
+			refresh: function () { if (active) { return fetchOnce(); } },
+			// Change the interval between polls (effective from the next
+			// tick). For pages that poll fast while data is in flight and
+			// slow down once it settles.
+			setInterval: function (ms) { if (ms > 0) { interval = ms; } }
 		};
 	}
 

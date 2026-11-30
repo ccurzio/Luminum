@@ -1358,10 +1358,24 @@ sub migrate_commands {
 	my ($type) = map { $_->[0] }
 		@{ $dbh->selectall_arrayref(qq{select COLUMN_TYPE from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'SID'}) || [] };
 	return 1 unless defined $type; # table absent: nothing to migrate
-	return 1 unless $type =~ /^int/; # already the string type
-	my $rc = eval { $dbh->do("alter table CLIENTS.COMMANDS modify SID tinytext NOT NULL"); 1 };
-	unless ($rc) { $log->("  CLIENTS.COMMANDS migration failed for SID: $@"); return 0; }
-	$log->("  CLIENTS.COMMANDS: changed SID from int to tinytext");
+	if ($type =~ /^int/) { # still the old int type
+		my $rc = eval { $dbh->do("alter table CLIENTS.COMMANDS modify SID tinytext NOT NULL"); 1 };
+		unless ($rc) { $log->("  CLIENTS.COMMANDS migration failed for SID: $@"); return 0; }
+		$log->("  CLIENTS.COMMANDS: changed SID from int to tinytext");
+	}
+	# BATCH (the shared action id of a console deploy fan-out) and USERID
+	# (the console user that enqueued the row) were added to COMMANDS after
+	# the first production installs; add them on existing installs.
+	my @have = map { $_->[0] }
+		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME in ('BATCH','USERID')}) || [] };
+	my %have = map { $_ => 1 } @have;
+	for my $col (['BATCH', 'char(36) DEFAULT NULL after QID'], ['USERID', 'int(20) DEFAULT NULL after BATCH']) {
+		my ($name, $def) = @$col;
+		next if $have{$name};
+		my $rc = eval { $dbh->do("alter table CLIENTS.COMMANDS add $name $def"); 1 };
+		unless ($rc) { $log->("  CLIENTS.COMMANDS migration failed for $name: $@"); return 0; }
+		$log->("  CLIENTS.COMMANDS: added missing column $name");
+	}
 	return 1;
 	}
 

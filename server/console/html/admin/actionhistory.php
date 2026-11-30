@@ -2,13 +2,18 @@
 //
 // Action History. The record of deploy actions (COMMANDS where ACTION =
 // 'deploy'), rendered client-side by LuminumTable from the JSON served by
-// /api/actionhistory.php. Each row is one deploy, and a re-route chain (the
-// broker's P2P re-route enqueues a replacement deploy under a fresh QID that
-// names the original in DATA.parent) is grouped under the original: the API
-// folds the chain into one row, derives the overall transfer status from the
-// per-endpoint CLIENTS.P2PTRANSFERS rows (closed to DONE/FAILED/TIMEDOUT by
-// the terminal reports and the sweep), and reports the re-route count. The
-// PHP here is only the page shell; all data flows through the API.
+// /api/actionhistory.php. Each row is one action: a console deploy fans out
+// to one COMMANDS row per endpoint, all sharing the action's BATCH id, and
+// the broker's P2P re-route (a replacement deploy under a fresh QID that
+// names the original in DATA.parent) stays in the action - the API folds
+// the action's rows into one, shows the target endpoint (or "N endpoints"),
+// derives the overall transfer status from the per-endpoint
+// CLIENTS.P2PTRANSFERS rows (closed to DONE/FAILED/TIMEDOUT by the terminal
+// reports and the sweep), and reports the re-route count. The "Get Info"
+// button (enabled for exactly one selected action) opens the Action Info
+// details page (admin/actioninfo.php) on the action's per-endpoint
+// transfer progress. The PHP here is only the page shell; all data flows
+// through the API.
 //
 $starttime = microtime(true);
 
@@ -74,11 +79,14 @@ function ahSourceCell(row) {
 
 // Map an API action to a table row. The dates come pre-formatted from the
 // API (the console's timezone); the re-route count folds into the Type cell.
+// The action id (the shared BATCH, or the command's QID for a
+// single-endpoint deploy) is the Action Info details page's key.
 function ahMapAction(a) {
 	var type = 'deploy';
 	if (a.reroutes > 0) { type += ' (' + a.reroutes + ' re-route' + (a.reroutes > 1 ? 's' : '') + ')'; }
 	return {
 		id: a.command,
+		aid: a.action,
 		status: a.status,
 		package: a.package,
 		pkgid: a.pkgid,
@@ -103,7 +111,29 @@ function ahApply() {
 	document.getElementById('selcount').textContent = sel > 0 ? '(' + sel + ' Selected)' : '';
 	var all = document.getElementById('ahselectall');
 	if (all) { all.checked = visible.length > 0 && visible.every(function (r) { return ahState.selected[r.id]; }); }
+	ahUpdateButtons();
 }
+
+// The page buttons track the selection: "Get Info" opens the Action Info
+// details page for the one selected action (its action id).
+function ahUpdateButtons() {
+	var aid = '';
+	if (ahData) {
+		var sel = 0;
+		ahData.actions.forEach(function (a) {
+			if (ahState.selected[a.command]) { sel++; aid = a.action; }
+		});
+		if (sel !== 1) { aid = ''; }
+	}
+	var btn = document.getElementById('getinfo');
+	btn.disabled = aid === '';
+	btn.dataset.aid = aid;
+}
+document.getElementById('getinfo').addEventListener('click', function () {
+	if (this.dataset.aid) {
+		window.location.href = '/index.php?view=actioninfo&action=' + encodeURIComponent(this.dataset.aid);
+	}
+});
 
 function ahRender(data) {
 	ahData = data;

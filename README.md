@@ -25,6 +25,7 @@ Keep in mind that Luminum is still in early development, so its current function
 - **Inventory:** Allows administrators to compile a full inventory of both network-connected devices as well as software installed on those devices
 - **Policy:** Enforcement of endpoint security and system management policies.
 - **Notify:** Provides pop-up alerts to users with customizable notifications
+- **Advisory:** Security incident and vulnerability information feeds
 - **Mobility:** Mobile device support
 
 <sub>* Indicates a core module that is always installed</sub>

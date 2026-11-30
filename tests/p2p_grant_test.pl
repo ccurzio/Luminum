@@ -199,6 +199,8 @@ $out = `$cli -S $sock -u root -e "
       ACTION tinytext NOT NULL,
       DATA text DEFAULT NULL,
       QID char(36) NOT NULL,
+      BATCH char(36) DEFAULT NULL,
+      USERID int(20) DEFAULT NULL,
       STATUS tinytext NOT NULL DEFAULT 'PENDING',
       CREATED datetime NOT NULL,
       SENT datetime DEFAULT NULL,
@@ -622,10 +624,17 @@ my @r7 = Luminum::P2P::mint_grant(
     log => $log,
 );
 my $tokenA = $r7[2];
+# The original deploy command (QID = the grant's aid) carries the console
+# action id and the enqueuing user; the re-route must inherit both.
+$dbh->do("insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,BATCH,USERID,STATUS,CREATED) values (?,?,?,?,?,?,?,?,?,now())",
+    undef, "test-sid", 50, "core", "deploy", '{"pkgid": 20}', "cmd-rr1", "batch-rr", 7, "SENT");
 my ($rr1, $q1) = Luminum::P2P::reroute($dbh, 50, { event => "p2p_fetch_fail", token => $tokenA, pkgid => 20, srcuid => 0, err => "X" }, "test-sid", $log);
 check("reroute: a failed peer grant enqueues a replacement deploy",
     $rr1 == 1 && defined $q1 && $q1 =~ /^[0-9a-f]{8}-/, "rqid=" . ($q1 // $rr1));
 my $rr1row = $dbh->selectrow_hashref("select * from COMMANDS where QID = ?", undef, $q1);
+check("reroute: the replacement inherits the parent's BATCH and USERID",
+    defined $rr1row && $rr1row->{BATCH} eq "batch-rr" && 0 + $rr1row->{USERID} == 7,
+    defined $rr1row ? "batch=" . ($rr1row->{BATCH} // "undef") . " userid=" . ($rr1row->{USERID} // "undef") : "no row");
 my $rr1data = (defined $rr1row && defined $rr1row->{DATA}) ? eval { JSON::PP->new->utf8->decode($rr1row->{DATA}) } : {};
 check("reroute: the replacement targets the same endpoint and package",
     defined $rr1row && $rr1row->{TARGET} eq "50" && $rr1row->{ACTION} eq "deploy" && $rr1row->{STATUS} eq "PENDING"

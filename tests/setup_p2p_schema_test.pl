@@ -215,6 +215,14 @@ check("fresh install: USERS.TIMEZONE present and nullable",
     column_type("AUTH", "USERS", "TIMEZONE") eq "tinytext"
         && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'AUTH' and TABLE_NAME = 'USERS' and COLUMN_NAME = 'TIMEZONE'") eq "YES",
     "type=[" . column_type("AUTH", "USERS", "TIMEZONE") . "]");
+check("fresh install: COMMANDS.BATCH present and nullable",
+    column_type("CLIENTS", "COMMANDS", "BATCH") eq "char(36)"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'BATCH'") eq "YES",
+    "type=[" . column_type("CLIENTS", "COMMANDS", "BATCH") . "]");
+check("fresh install: COMMANDS.USERID present and nullable",
+    column_type("CLIENTS", "COMMANDS", "USERID") eq "int(20)"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'USERID'") eq "YES",
+    "type=[" . column_type("CLIENTS", "COMMANDS", "USERID") . "]");
 check("fresh install: CONTENT.PKGHOLDERS created", table_exists("CONTENT", "PKGHOLDERS"));
 check("fresh install: CLIENTS.P2PTOKENS created", table_exists("CLIENTS", "P2PTOKENS"));
 check("fresh install: CLIENTS.P2PTRANSFERS created", table_exists("CLIENTS", "P2PTRANSFERS"));
@@ -267,6 +275,30 @@ check("TIMEZONE migration: column present and nullable",
     column_type("AUTH", "USERS", "TIMEZONE") eq "tinytext"
         && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'AUTH' and TABLE_NAME = 'USERS' and COLUMN_NAME = 'TIMEZONE'") eq "YES",
     "type=[" . column_type("AUTH", "USERS", "TIMEZONE") . "]");
+
+# 6. COMMANDS predates the BATCH/USERID columns (a pre-action-id install)
+#    -> the migrate_commands column sweep re-adds them. Simulate by dropping
+#    the columns the fresh install just created, then re-running the
+#    installer.
+#
+$out = `$cli -S $sock -u root -ptestrootpw -e "ALTER TABLE CLIENTS.COMMANDS DROP COLUMN BATCH, DROP COLUMN USERID" 2>&1`;
+check("COMMANDS.BATCH/USERID dropped to simulate a pre-action-id install", $? == 0, $out);
+skip_all("could not drop COMMANDS.BATCH/USERID: $out") unless $? == 0;
+
+($rc, $o) = run_setup("$tmp/root6", "lumpp6");
+check("BATCH/USERID migration: install succeeds", $rc == 0, $o);
+check("BATCH/USERID migration: BATCH column added is logged",
+    $o =~ /CLIENTS\.COMMANDS: added missing column BATCH/, $o);
+check("BATCH/USERID migration: USERID column added is logged",
+    $o =~ /CLIENTS\.COMMANDS: added missing column USERID/, $o);
+check("BATCH/USERID migration: BATCH present and nullable",
+    column_type("CLIENTS", "COMMANDS", "BATCH") eq "char(36)"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'BATCH'") eq "YES",
+    "type=[" . column_type("CLIENTS", "COMMANDS", "BATCH") . "]");
+check("BATCH/USERID migration: USERID present and nullable",
+    column_type("CLIENTS", "COMMANDS", "USERID") eq "int(20)"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'USERID'") eq "YES",
+    "type=[" . column_type("CLIENTS", "COMMANDS", "USERID") . "]");
 
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";

@@ -62,6 +62,15 @@ if (!is_string($sid) || $sid === '') {
 }
 $eg_sid = mysqli_real_escape_string($db, $sid);
 
+// The console user enqueuing this command (AUTH.SESSION.ID is the user id;
+// the gate above already proved the session row is live). Stamped into
+// COMMANDS.USERID so the console can show who issued the command. (The
+// session SID, not $sid - that variable already holds the server ID.)
+$eg_sessionsid = mysqli_real_escape_string($db, $_SESSION['SID']);
+$result = api_query($db, "select ID from SESSION where SID = '$eg_sessionsid'", 'AUTH');
+$userrow = mysqli_fetch_assoc($result);
+$userid_sql = ($userrow !== null && ctype_digit($userrow['ID'])) ? $userrow['ID'] : 'NULL';
+
 // Deploy (docs/p2p.md 5, 7.1): a single-endpoint package deployment. The
 // console is a thin producer - it validates the target and the package, then
 // enqueues one PENDING outbox row; the broker's MQTT worker does the rest
@@ -109,9 +118,22 @@ if ($action === 'deploy') {
 		json_error("Package " . $pkgid . " has no files for " . $os, 400);
 	}
 
-	$qid = luminum_uuid4();
+	// The shared action id: the console generates one UUID per multi-select
+	// deploy operation and sends it with every per-UID POST, so the action
+	// history groups the fanned-out rows as one action. A deploy without one
+	// is its own action (BATCH = its QID, the legacy shape).
+	$batch = $body['batch'] ?? null;
+	if ($batch === null) {
+		$batch = $qid = luminum_uuid4();
+	} else {
+		if (!is_string($batch) || !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $batch)) {
+			json_error('Invalid batch: must be a UUIDv4 string', 400);
+		}
+		$qid = luminum_uuid4();
+	}
+	$eg_batch = mysqli_real_escape_string($db, $batch);
 	$eg_data = mysqli_real_escape_string($db, luminum_deploy_command_data($pkgid));
-	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ('$eg_sid','$uid','core','deploy','$eg_data','$qid','PENDING',now())", 'CLIENTS');
+	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,BATCH,USERID,STATUS,CREATED) values ('$eg_sid','$uid','core','deploy','$eg_data','$qid','$eg_batch',$userid_sql,'PENDING',now())", 'CLIENTS');
 
 	json_out([
 		'ok' => true,
@@ -121,6 +143,7 @@ if ($action === 'deploy') {
 		'pkgid' => $pkgid,
 		'package' => $pkg['NAME'],
 		'qid' => $qid,
+		'batch' => $batch,
 	]);
 }
 
@@ -171,7 +194,7 @@ if ($action === 'setgroups') {
 	mysqli_begin_transaction($db);
 	try {
 		api_query($db, $update, 'CLIENTS');
-		api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ('$eg_sid','$uid','core','setgroups','$eg_data','$qid','PENDING',now())", 'CLIENTS');
+		api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,USERID,STATUS,CREATED) values ('$eg_sid','$uid','core','setgroups','$eg_data','$qid',$userid_sql,'PENDING',now())", 'CLIENTS');
 		mysqli_commit($db);
 	} catch (mysqli_sql_exception $e) {
 		mysqli_rollback($db);
@@ -339,9 +362,9 @@ $cfgid = null;
 $qryid = null;
 mysqli_begin_transaction($db);
 try {
-	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ('$eg_sid','$eg_target','core','config','$eg_cfgdata','$cfgqid','PENDING',now())", 'CLIENTS');
+	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,USERID,STATUS,CREATED) values ('$eg_sid','$eg_target','core','config','$eg_cfgdata','$cfgqid',$userid_sql,'PENDING',now())", 'CLIENTS');
 	$cfgid = (int)mysqli_insert_id($db);
-	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ('$eg_sid','$eg_target','core','query','$eg_qdata','$qid','PENDING',now())", 'CLIENTS');
+	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,USERID,STATUS,CREATED) values ('$eg_sid','$eg_target','core','query','$eg_qdata','$qid',$userid_sql,'PENDING',now())", 'CLIENTS');
 	$qryid = (int)mysqli_insert_id($db);
 	mysqli_commit($db);
 } catch (mysqli_sql_exception $e) {

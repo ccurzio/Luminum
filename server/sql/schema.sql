@@ -547,7 +547,14 @@ CREATE TABLE IF NOT EXISTS `STATUS` (
 -- MQTT worker publishes each PENDING row to its target topic and marks it
 -- SENT; a matching client response marks it ACKED. TARGET is a numeric UID,
 -- "all", "os/{os}", or "grp/{name}". QID is the envelope message id (reused
--- on retry so the client deduplicates a redelivered command).
+-- on retry so the client deduplicates a redelivered command). BATCH is the
+-- shared action id of a console deploy fan-out (one UUID per deploy
+-- operation, stamped on every per-endpoint row; NULL on pre-batch rows and
+-- non-deploy commands, where the row's own QID is its action id) - the
+-- console's action history groups the rows of one action on it. USERID is
+-- the console user (AUTH.USERS.ID) that enqueued the row; the broker's
+-- P2P re-route inherits it (and BATCH) from the parent command. NULL on
+-- rows enqueued before the column existed.
 --
 
 CREATE TABLE IF NOT EXISTS `COMMANDS` (
@@ -558,6 +565,8 @@ CREATE TABLE IF NOT EXISTS `COMMANDS` (
   `ACTION` tinytext NOT NULL,
   `DATA` text DEFAULT NULL,
   `QID` char(36) NOT NULL,
+  `BATCH` char(36) DEFAULT NULL,
+  `USERID` int(20) DEFAULT NULL,
   `STATUS` tinytext NOT NULL DEFAULT 'PENDING',
   `CREATED` datetime NOT NULL,
   `SENT` datetime DEFAULT NULL,
@@ -626,8 +635,8 @@ CREATE TABLE IF NOT EXISTS `P2PTOKENS` (
 -- Phase 1). The broker upserts one row per throttled p2p_progress report
 -- (STATE FETCHING/VERIFYING, RECEIVED/TOTAL bytes, the current source); the
 -- terminal p2p_fetch_ok / p2p_fetch_fail report sets DONE/FAILED. The
--- console's deploy status view polls this table. The broker sweep marks
--- stale in-flight rows TIMEDOUT.
+-- console's action info view (the Action History "Get Info" details page)
+-- polls this table. The broker sweep marks stale in-flight rows TIMEDOUT.
 --
 
 CREATE TABLE IF NOT EXISTS `P2PTRANSFERS` (
