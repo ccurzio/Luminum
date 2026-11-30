@@ -8,8 +8,10 @@
 #     broker reload (SIGHUP), and command signing (unit-testable without a
 #     broker or database);
 #   - a forked MQTT worker that subscribes to the per-UID resp/status/events
-#     topics, updates CLIENTS.STATUS from check-ins, and publishes commands
-#     from the CLIENTS.COMMANDS outbox to their target topics;
+#     topics, verifies each client message's Ed25519 signature against the
+#     stored PUBKEY (protocol 3.3), updates CLIENTS.STATUS from check-ins,
+#     and publishes commands from the CLIENTS.COMMANDS outbox to their
+#     target topics;
 #   - register/deactivate hooks that maintain the mosquitto password_file and
 #     reload the broker so new/removed clients take effect.
 #
@@ -248,6 +250,42 @@ sub _dbh {
 	return $db->{h};
 }
 
+# Per-message signature verification for client->server MQTT traffic
+# (protocol 3.3): the envelope's sig must verify under the stored PUBKEY
+# (base64 SPKI/DER) for the topic's UID, and the envelope's uid must match
+# the topic's UID (a client only ever publishes to its own per-UID topics).
+# Returns 1 on success; logs the reason and returns 0 on failure. The worker
+# serves every client on one broker connection, so a failure drops the
+# message instead of terminating a connection (protocol 3.3's three-strikes
+# disconnect applies to the bootstrap channel's per-connection counter).
+sub _verify_client_msg {
+	my ($db, $uid, $env, $what, $log) = @_;
+	if (defined $env->{uid} && "$env->{uid}" ne "$uid") {
+		$log->("$what: UID $uid message claims uid $env->{uid}; dropped");
+		return 0;
+	}
+	if (!defined $env->{sig} || $env->{sig} eq "") {
+		$log->("$what: UID $uid message without a signature; dropped");
+		return 0;
+	}
+	my $dbh = _dbh($db);
+	my @row = eval { $dbh->selectrow_array("select PUBKEY from AUTH where ID = ?", undef, $uid) };
+	if ($@ || !defined $row[0] || $row[0] eq "") {
+		$log->("$what: UID $uid message from an endpoint with no stored public key; dropped");
+		return 0;
+	}
+	my $pubraw = eval { Luminum::Protocol::spki_to_raw(decode_base64($row[0])) };
+	if (!defined $pubraw) {
+		$log->("$what: UID $uid stored public key is not a valid Ed25519 SPKI key; dropped");
+		return 0;
+	}
+	if (!Luminum::Protocol::verify_envelope($env, $pubraw)) {
+		$log->("$what: MSG_AUTH_FAIL: UID $uid signature verification failed; dropped");
+		return 0;
+	}
+	return 1;
+}
+
 # Handle a check-in (status) message: update CLIENTS.STATUS. An offline LWT
 # (status "offline") only flips CSTATE; a live check-in refreshes the fields
 # and syncs the check-in interval (protocol 7.2).
@@ -256,6 +294,7 @@ sub _on_status {
 	my ($uid) = $topic =~ m{^luminum/$sid/(\d+)/status$} or do { $log->("status: unparseable topic $topic"); return; };
 	my $env = eval { JSON::PP->new->utf8->decode($payload) };
 	return unless ref($env) eq "HASH";
+	return unless _verify_client_msg($db, $uid, $env, "status", $log);
 	my $dbh = _dbh($db);
 	if (($env->{status} // "") eq "offline") {
 		$dbh->do("update STATUS set CSTATE = 'OFFLINE', LASTSEEN = now() where ID = ?", undef, $uid)
@@ -451,6 +490,7 @@ sub _on_resp {
 	my ($uid) = $topic =~ m{^luminum/$sid/(\d+)/resp$} or do { $log->("resp: unparseable topic $topic"); return; };
 	my $env = eval { JSON::PP->new->utf8->decode($payload) };
 	return unless ref($env) eq "HASH";
+	return unless _verify_client_msg($db, $uid, $env, "resp", $log);
 	my $lumy = $env->{lumy} // "";
 	my $action = $env->{action} // "";
 	my $data = (ref($env->{data}) eq "HASH") ? $env->{data} : undef;
@@ -564,6 +604,7 @@ sub _on_events {
 	my ($uid) = $topic =~ m{^luminum/$sid/(\d+)/events$} or return;
 	my $env = eval { JSON::PP->new->utf8->decode($payload) };
 	return unless ref($env) eq "HASH";
+	return unless _verify_client_msg($db, $uid, $env, "events", $log);
 	my $data = (ref($env->{data}) eq "HASH") ? $env->{data} : undef;
 	if (($env->{action} // "") eq "report" && defined $data
 		&& _on_p2p_report($db, $contentdb, $sid, $uid, $data, $log)) {

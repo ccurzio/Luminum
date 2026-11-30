@@ -141,7 +141,9 @@ SRVPUB_B64=$(PERL5LIB="$PERL_LIBS" perl -e '
 # straight to the MQTT control channel. CLPPRV/CLPPUB are deliberately absent:
 # the client generates its own keypair, and we read CLPPUB back to verify the
 # check-in/LWT/response signatures. GROUPS names a custom group the client
-# must subscribe to.
+# must subscribe to. SHOST/SPORT and client.crt are ALSO deliberately absent:
+# the startup certrenew path (registered, no channel certificate) must log
+# and skip without a bootstrap address instead of panicking.
 mkdir -p "$HOME_TEST/config"
 python3 - "$HOME_TEST" "$PORT" "$SRVPUB_B64" <<'EOF'
 import sqlite3, sys
@@ -235,6 +237,15 @@ LUMINUM_HOME="$HOME_TEST" LUMINUM_CHECKIN_SECS=2 "$CLIENT_BIN" --debug > "$SCRAT
 CLIENT_PID=$!
 sleep 1
 check "client process is alive after startup" "$(kill -0 "$CLIENT_PID" 2>/dev/null; echo $?)" "see $SCRATCH/client.log"
+# The seeded config has no SHOST/SPORT and no client.crt: the startup
+# certrenew path must log and skip, not panic (a panic here killed the
+# client before the control channel started).
+SKIP_OK=1
+for i in $(seq 1 10); do
+    grep -q 'Certificate re-issue skipped' "$SCRATCH/client.log" 2>/dev/null && { SKIP_OK=0; break; }
+    sleep 0.5
+done
+check "client: certrenew without a bootstrap address logs and skips (no panic)" "$SKIP_OK" "see $SCRATCH/client.log"
 
 # --- wait for a signed check-in on the status topic ---------------------------
 CHECKIN=""

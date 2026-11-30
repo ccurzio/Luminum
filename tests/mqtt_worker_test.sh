@@ -13,6 +13,10 @@
 #   - a query round trip: the config row (sensor definitions) and the query
 #     row are published in ID order, both are ACKED (the answer by data.qid),
 #     and the per-sensor result is stored in QUERYRESULTS
+#   - every client->server MQTT message is signature-verified against the
+#     stored PUBKEY (protocol 3.3): an answer signed with another client's
+#     key, an unsigned answer, and a tampered answer are all dropped (and
+#     logged), while a correctly signed answer is stored
 #   - an unanswered query is marked TIMEDOUT at its deadline (not republished)
 #   - a console-queued deregistration (DEREGS PENDING row) is processed by
 #     the worker: the AUTH and STATUS rows are deleted, the client's secret
@@ -97,6 +101,30 @@ dbq() {
     mysql --socket="$DBSOCK" -u root -N -e "$1" "$DBNAME" 2>/dev/null
 }
 
+# signmsg <seedfile> <uid> <fields-json>: build a full client envelope
+# (v/id/ts/src/uid/lumy/action/status/data) from the fields, sign it with the
+# seed (protocol 3.3), and print the wire JSON. Stands in for a client's
+# signed publish on the per-UID resp/status/events topics.
+signmsg() {
+    PERL5LIB="$PERL_LIBS" perl -e '
+        use strict; use warnings;
+        use JSON::PP;
+        use Crypt::Perl::Ed25519::PrivateKey;
+        use Luminum::Protocol;
+        my ($seedfile, $uid, $fields) = @ARGV;
+        open(my $sf, "<", $seedfile) or die "signmsg: seed: $!\n";
+        binmode($sf); read($sf, my $seed, 32); close($sf);
+        my $f = JSON::PP->new->utf8->decode($fields);
+        my $env = Luminum::Protocol::new_envelope(
+            src => "client", uid => $uid,
+            lumy => $f->{lumy}, action => $f->{action},
+            status => $f->{status} // "OK");
+        $env->{data} = $f->{data} if defined $f->{data};
+        Luminum::Protocol::sign_envelope($env, $seed);
+        print JSON::PP->new->utf8->encode($env);
+    ' "$1" "$2" "$3"
+}
+
 # --- TLS certificate: a CA (trust anchor) + a server leaf it signs -----------
 # webpki (the Rust client's rustls) refuses a CA:TRUE cert as the presented
 # leaf, so the broker presents a real leaf signed by a separate CA. The client
@@ -133,6 +161,33 @@ SRVPUB_B64=$(PERL5LIB="$PERL_LIBS" perl -e '
     print encode_base64($priv->get_public_key()->get_public(), "");
 ' "$CERTDIR/srv.seed")
 [ -n "$SRVPUB_B64" ] || { echo "SKIP - could not derive the server public key"; exit 0; }
+
+# --- client Ed25519 signing keys (protocol 3.3) -------------------------------
+# The worker verifies every client->server MQTT message against the stored
+# PUBKEY, so the test endpoints carry real keypairs: UID 42 (the live client)
+# is seeded with its key in the config DB (CLPPRV/CLPPUB) and its SPKI/DER
+# public key in AUTH.PUBKEY; UID 43 (the simulated second endpoint) signs its
+# mosquitto_pub messages with its own key.
+openssl genpkey -algorithm ed25519 -out "$CERTDIR/c42.key" 2>/dev/null
+openssl pkey -in "$CERTDIR/c42.key" -outform DER 2>/dev/null | tail -c 32 > "$CERTDIR/c42.seed"
+openssl genpkey -algorithm ed25519 -out "$CERTDIR/c43.key" 2>/dev/null
+openssl pkey -in "$CERTDIR/c43.key" -outform DER 2>/dev/null | tail -c 32 > "$CERTDIR/c43.seed"
+# Line 1: base64 SPKI/DER (AUTH.PUBKEY); line 2: base64 raw public key (CLPPUB).
+derive_pub() {
+    PERL5LIB="$PERL_LIBS" perl -e '
+        use Crypt::Perl::Ed25519::PrivateKey; use MIME::Base64;
+        use Luminum::Protocol;
+        open(my $sf, "<", $ARGV[0]) or die "seed: $!"; binmode($sf); read($sf, my $seed, 32); close($sf);
+        my $raw = Crypt::Perl::Ed25519::PrivateKey->new($seed)->get_public_key()->get_public();
+        print encode_base64(Luminum::Protocol::raw_to_spki($raw), ""), "\n";
+        print encode_base64($raw, ""), "\n";
+    ' "$1"
+}
+C42_PUB=$(derive_pub "$CERTDIR/c42.seed"); C42_SPKI=$(echo "$C42_PUB" | sed -n 1p); C42_RAW=$(echo "$C42_PUB" | sed -n 2p)
+C43_PUB=$(derive_pub "$CERTDIR/c43.seed"); C43_SPKI=$(echo "$C43_PUB" | sed -n 1p)
+C42_SEED_B64=$(base64 -w0 "$CERTDIR/c42.seed")
+[ -n "$C42_SPKI" ] && [ -n "$C42_RAW" ] && [ -n "$C43_SPKI" ] && [ -n "$C42_SEED_B64" ] \
+    || { echo "SKIP - could not derive the client signing keys"; exit 0; }
 
 # --- scratch MySQL CLIENTS database ------------------------------------------
 mysql --socket="$DBSOCK" -u root <<SQL
@@ -215,7 +270,10 @@ SQL
 # stale (must NOT be swept - it left by choice), 46 is offline but seen 10
 # days ago (within the window, must NOT be swept).
 SECHASH=$(printf '%s' "$CLIENT_SECRET" | sha256sum | cut -d' ' -f1)
-dbq "insert into AUTH (ID,NAME,FINGERPRINT,PUBKEY,MQTTSECRET) values ($UID_TEST,'worker-test','deadbeef','$SRVPUB_B64','$SECHASH');"
+# PUBKEY is the CLIENT's Ed25519 SPKI/DER public key (the worker verifies
+# client->server signatures against it, protocol 3.3) - not the server key.
+dbq "insert into AUTH (ID,NAME,FINGERPRINT,PUBKEY,MQTTSECRET) values ($UID_TEST,'worker-test','deadbeef','$C42_SPKI','$SECHASH');"
+dbq "insert into AUTH (ID,NAME,FINGERPRINT,PUBKEY,MQTTSECRET) values (43,'worker-test-43','deadbeef','$C43_SPKI','$(printf '%s' sparesecret43 | sha256sum | cut -d' ' -f1)');"
 dbq "insert into GROUPS (ID,NAME,AUTHOR,CREATED) values (1,'$GROUP',1,now());"
 dbq "insert into STATUS (ID,HOSTNAME,IPV4,OSPLATFORM,OSRELEASE,CLIENTVER,CSTATE,INGROUPS,REGDATE,LASTSEEN,MISSING) values ($UID_TEST,'sentinel-host','127.0.0.1','Linux','6.1','0.0.1','OK','$GROUP',now(),'1970-01-01 00:00:00',1);"
 dbq "insert into STATUS (ID,HOSTNAME,IPV4,OSPLATFORM,OSRELEASE,CLIENTVER,CSTATE,REGDATE,LASTSEEN) values (44,'stale-host','127.0.0.1','Linux','6.1','0.0.1','OFFLINE',now(),'2020-01-01 00:00:00');"
@@ -283,9 +341,13 @@ check "Mosquitto is listening on port $PORT" "$ready" "see $SCRATCH/mosquitto.lo
 # deregistration probe (protocol §4.1) needs them to ask the server what
 # happened to the endpoint.
 mkdir -p "$HOME_TEST/config"
-python3 - "$HOME_TEST" "$PORT" "$SRVPUB_B64" <<'EOF'
+# CLPPRV/CLPPUB are seeded so the client signs with the key whose public
+# half is in AUTH.PUBKEY (the worker verifies its messages, protocol 3.3);
+# without them the client would generate a fresh keypair and every one of
+# its check-ins, answers, and the LWT would fail verification.
+python3 - "$HOME_TEST" "$PORT" "$SRVPUB_B64" "$C42_SEED_B64" "$C42_RAW" <<'EOF'
 import sqlite3, sys
-home, port, srvpub = sys.argv[1], sys.argv[2], sys.argv[3]
+home, port, srvpub, clpprv, clppub = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 conn = sqlite3.connect(home + "/config/client.conf.db")
 conn.execute("create table if not exists CONFIG (KEY text not null, VALUE text not null)")
 for k, v in [
@@ -293,6 +355,7 @@ for k, v in [
     ("MQTTSECRET", "testsecret123"), ("MQTTHOST", "127.0.0.1"), ("MQTTPORT", port),
     ("SHOST", "127.0.0.1"), ("SPORT", "18885"),
     ("GROUPS", "testgrp"), ("SRVPUB", srvpub),
+    ("CLPPRV", clpprv), ("CLPPUB", clppub),
 ]:
     conn.execute("insert into CONFIG (KEY,VALUE) values (?,?)", (k, v))
 conn.commit()
@@ -317,6 +380,10 @@ chmod 600 "$HOME_TEST/config/client.key" "$HOME_TEST/config/client.crt"
 # below does not have to wait out CMDTIMEOUT.
 cat > "$SCRATCH/worker.pl" <<'EOF'
 use strict; use warnings;
+# Autoflush: stdout is redirected to worker.log, and the log-based checks
+# below grep it while the worker is running (block buffering would hold the
+# lines back until the buffer filled or the process exited).
+$| = 1;
 use Luminum::MQTT;
 my ($seedfile, $sid, $host, $port, $ca, $user, $secret, $dbname, $dbsock, $cmdtimeout, $depltimeout, $sysdb, $passwdfile, $pidfile) = @ARGV;
 open(my $sf, "<", $seedfile) or die "seed: $!"; binmode($sf); read($sf, my $seed, 32); close($sf);
@@ -470,7 +537,7 @@ check "broadcast query: the query command was published (SENT or ACKED)" "$S1" "
 mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
     -u "$SERVER_USER" -P "$SERVER_SECRET" \
     -t "luminum/$SID/43/resp" \
-    -m "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QQRY2\",\"results\":[{\"sid\":7,\"output\":\"probe-43\"}]}}"
+    -m "$(signmsg "$CERTDIR/c43.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QQRY2\",\"results\":[{\"sid\":7,\"output\":\"probe-43\"}]}}")"
 B1=1
 for i in $(seq 1 60); do
     n=$(dbq "select count(*) from QUERYRESULTS where QID='$QQRY2';")
@@ -482,11 +549,12 @@ check "broadcast query: each answer carries its own endpoint's output" \
     $([ "$(dbq "select count(distinct ifnull(replace(OUTPUT,char(10),''),'')) from QUERYRESULTS where QID='$QQRY2';")" = "2" ]; echo $?)
 check "broadcast query: the command was ACKED" \
     $([ "$(dbq "select STATUS from COMMANDS where QID='$QQRY2';")" = "ACKED" ]; echo $?)
-# A redelivered answer from the same endpoint (QoS 1) is dropped.
+# A redelivered answer from the same endpoint (QoS 1) is dropped (a fresh
+# message id per publish - the dedup is per (QID, UID), not per message id).
 mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
     -u "$SERVER_USER" -P "$SERVER_SECRET" \
     -t "luminum/$SID/43/resp" \
-    -m "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QQRY2\",\"results\":[{\"sid\":7,\"output\":\"probe-43\"}]}}"
+    -m "$(signmsg "$CERTDIR/c43.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QQRY2\",\"results\":[{\"sid\":7,\"output\":\"probe-43\"}]}}")"
 sleep 2
 check "broadcast query: a redelivered answer from the same endpoint is dropped" \
     $([ "$(dbq "select count(*) from QUERYRESULTS where QID='$QQRY2';")" = "2" ]; echo $?)
@@ -512,7 +580,7 @@ check "no-match: the query command was published (SENT)" "$N1" "final status: $(
 mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
     -u "$SERVER_USER" -P "$SERVER_SECRET" \
     -t "luminum/$SID/43/resp" \
-    -m "{\"lumy\":\"core\",\"action\":\"answer\",\"status\":\"NO_MATCH\",\"data\":{\"qid\":\"$QNM\"}}"
+    -m "$(signmsg "$CERTDIR/c43.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"status\":\"NO_MATCH\",\"data\":{\"qid\":\"$QNM\"}}")"
 N2=1
 for i in $(seq 1 60); do
     n=$(dbq "select count(*) from QUERYNOMATCH where QID='$QNM';")
@@ -532,10 +600,59 @@ check "no-match: did not ACK the command (SENT or TIMEDOUT, never ACKED)" \
 mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
     -u "$SERVER_USER" -P "$SERVER_SECRET" \
     -t "luminum/$SID/43/resp" \
-    -m "{\"lumy\":\"core\",\"action\":\"answer\",\"status\":\"NO_MATCH\",\"data\":{\"qid\":\"$QNM\"}}"
+    -m "$(signmsg "$CERTDIR/c43.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"status\":\"NO_MATCH\",\"data\":{\"qid\":\"$QNM\"}}")"
 sleep 2
 check "no-match: a redelivered no-match from the same endpoint is dropped" \
     $([ "$(dbq "select count(*) from QUERYNOMATCH where QID='$QNM';")" = "1" ]; echo $?)
+
+# --- forged client messages are dropped (protocol 3.3) -------------------------
+# The worker verifies each client->server MQTT message's signature against
+# the stored PUBKEY for the topic's UID. Three forgeries against a fresh
+# query must all be dropped without storing results: an answer signed with
+# another client's key (42's key on 43's topic), an answer with no signature
+# at all (the pre-hardening wire format), and a correctly signed answer whose
+# payload is tampered with after signing. A correctly signed answer (the
+# positive control) is stored. The forgeries go out back-to-back so the
+# positive control still lands inside the 5s answer window.
+QFORGE=$(python3 -c 'import uuid;print(uuid.uuid4())')
+dbq "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,STATUS,CREATED) values ($SID,'43','core','query','{\"qid\":\"$QFORGE\",\"sensors\":[{\"sid\":7}]}','$QFORGE','PENDING',now());"
+F1=1
+for i in $(seq 1 40); do
+    st=$(dbq "select STATUS from COMMANDS where QID='$QFORGE';")
+    [ "$st" = "SENT" ] && { F1=0; break; }
+    sleep 0.5
+done
+check "forged: the query command was published (SENT)" "$F1" "final status: $(dbq "select STATUS from COMMANDS where QID='$QFORGE';")"
+mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
+    -u "$SERVER_USER" -P "$SERVER_SECRET" \
+    -t "luminum/$SID/43/resp" \
+    -m "$(signmsg "$CERTDIR/c42.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QFORGE\",\"results\":[{\"sid\":7,\"output\":\"forged-key\"}]}}")"
+mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
+    -u "$SERVER_USER" -P "$SERVER_SECRET" \
+    -t "luminum/$SID/43/resp" \
+    -m "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QFORGE\",\"results\":[{\"sid\":7,\"output\":\"forged-none\"}]}}"
+TAMPERED=$(signmsg "$CERTDIR/c43.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QFORGE\",\"results\":[{\"sid\":7,\"output\":\"forged-tamper\"}]}}")
+TAMPERED=${TAMPERED/forged-tamper/forged-tampered}
+mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
+    -u "$SERVER_USER" -P "$SERVER_SECRET" \
+    -t "luminum/$SID/43/resp" \
+    -m "$TAMPERED"
+sleep 2
+check "forged: none of the three forgeries stored a result" \
+    $([ "$(dbq "select count(*) from QUERYRESULTS where QID='$QFORGE';")" = "0" ]; echo $?) "rows: $(dbq "select count(*) from QUERYRESULTS where QID='$QFORGE';")"
+check "forged: the bad signatures are logged as MSG_AUTH_FAIL" "$(grep -q 'MSG_AUTH_FAIL' "$SCRATCH/worker.log"; echo $?)" "see $SCRATCH/worker.log"
+check "forged: the unsigned message drop is logged" "$(grep -q 'without a signature' "$SCRATCH/worker.log"; echo $?)" "see $SCRATCH/worker.log"
+mosquitto_pub -h 127.0.0.1 -p "$PORT" --cafile "$CERTDIR/ca.pem" \
+    -u "$SERVER_USER" -P "$SERVER_SECRET" \
+    -t "luminum/$SID/43/resp" \
+    -m "$(signmsg "$CERTDIR/c43.seed" 43 "{\"lumy\":\"core\",\"action\":\"answer\",\"data\":{\"qid\":\"$QFORGE\",\"results\":[{\"sid\":7,\"output\":\"forged-control\"}]}}")"
+F2=1
+for i in $(seq 1 20); do
+    n=$(dbq "select count(*) from QUERYRESULTS where QID='$QFORGE';")
+    [ "$n" = "1" ] && { F2=0; break; }
+    sleep 0.5
+done
+check "forged: a correctly signed answer is stored (positive control)" "$F2" "rows: $(dbq "select count(*) from QUERYRESULTS where QID='$QFORGE';")"
 
 # --- query deadline: no answer by the deadline => TIMEDOUT (protocol 7.3) -----
 # The worker runs with cmd_timeout=5s. Target 99 has no client, so the query
