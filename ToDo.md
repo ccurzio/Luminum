@@ -219,7 +219,7 @@ TBD
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |MQTT Comms                  |Setup and configuration of the MQTT messaging channel                                   |
 |&#9654; |*In Progress*  |Direct Connect Comms        |Setup and configuration of the direct client<->server messaging channel                 |
-| --     |Not Started    |P2P Comms                   |Setup and configuration of the peer-to-peer file transfer channel
+|&#9654; |*In Progress*  |P2P Comms                   |Setup and configuration of the peer-to-peer file transfer channel
 |&#10003;|**Completed**  |Message Format              |Develop the specific formatting for client and server messages                          |
 |&#10003;|**Completed**  |Message Validation          |Validity checking of client/server messages based on signature verification             |
 | --     |Not Started    |Message Decompression       |Expand received messages that arrive compressed                                         |
@@ -321,8 +321,8 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Database Sensor Storage     |Create structure for storing sensors in the database                                    |
-|&#9654; |*In Progress*  |Sensor Management           |Routines for adding/modifying/deleting sensors                                          |
-| --     |Not Started    |Revision Control            |Routines to manage and view previous versions of sensors                                |
+|&#10003;|**Completed**  |Sensor Management           |Routines for adding/modifying/deleting sensors                                          |
+|&#10003;|**Completed**  |Revision Control            |Routines to manage and view previous versions of sensors                                |
 </li>
 
 <li>
@@ -331,7 +331,7 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Database Package Storage    |Create structure for storing packages in the database                                   |
-| --     |Not Started    |Filesystem Package Storage  |Create structure for storing and referencing package files                              |
+|&#9654; |*In Progress*  |Filesystem Package Storage  |Create structure for storing and referencing package files                              |
 | --     |Not Started    |Package Management          |Routines for adding/modifying/deleting packages                                         |
 | --     |Not Started    |Revision Control            |Routines to manage and view previous versions of packages                               |
 </li>
@@ -489,8 +489,8 @@ TBD
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Sensor List                 |Presents a table displaying information about all available sensors                     |
 |&#10003;|**Completed**  |Create Sensor               |User interface to create sensors                                                        |
-| --     |Not Started    |New Sensor Column Config    |Form elements for splitting sensor output into table columns                            |
-| --     |Not Started    |Edit Sensor                 |User interface to edit an existing sensor                                               |
+|&#10003;|**Completed**  |New Sensor Column Config    |Form elements for splitting sensor output into table columns                            |
+|&#10003;|**Completed**  |Edit Sensor                 |User interface to edit an existing sensor                                               |
 |&#10003;|**Completed**  |Linux Sensor Code Editor    |Browser-based editor with syntax highlighting for languages under Linux                 |
 |&#10003;|**Completed**  |macOS Sensor Code Editor    |Browser-based editor with syntax highlighting for languages under macOS                 |
 |&#10003;|**Completed**  |Windows Sensor Code Editor  |Browser-based editor with syntax highlighting for languages under Windows               |
@@ -581,8 +581,8 @@ TBD
 #### Query
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
-|&#9654; |*In Progress*  |Query Interface             |Present a dynamic user interface for users to construct queries                         |
-| --     |Not Started    |Query Data Parsing          |Convert entered data in the query UI to a system-parseable query statement              |
+|&#10003;|**Completed**  |Query Interface             |Present a dynamic user interface for users to construct queries                         |
+|&#10003;|**Completed**  |Query Data Parsing          |Convert entered data in the query UI to a system-parseable query statement              |
 | --     |Not Started    |Query Saving                |Routines to save a query for future use                                                 |
 | --     |Not Started    |Query Loading               |Routines to load and ask saved queries                                                  |
 
@@ -590,10 +590,10 @@ TBD
 
 <li>
 
-#### Trajectory
+#### Convey
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
-| --     |Not Started    |Configuration               |User interface to configure Trajectory sources and destinations                         |
+| --     |Not Started    |Configuration               |User interface to configure Convey sources and destinations                             |
 </li>
 
 <li>
@@ -1272,8 +1272,8 @@ TBD
 
 |        |Status         |OS |
 |--------|---------------|---|
-| --     |Not Started    |LIN|
-| --     |Not Started    |MAC|
+|&#10003;|**Completed**  |LIN|
+|&#10003;|**Completed**  |MAC|
 </li>
 
 <li>
