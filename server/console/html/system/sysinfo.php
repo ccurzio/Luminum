@@ -6,6 +6,15 @@ if ($acctrole > 1) {
 	print "<h1 style=\"color: red\">Access Denied</h1>\n";
 	}
 else {
+	// The server version is defined once in the VERSION file at the server
+	// tree root (the installer syncs it to the install root); the console
+	// tree sits three levels below it in both the repo and an install.
+	$serverversion = "Unknown";
+	$verfile = __DIR__ . '/../../../VERSION';
+	if (is_readable($verfile)) {
+		$ver = trim((string) file_get_contents($verfile));
+		if ($ver !== "") { $serverversion = $ver; }
+	}
 	mysqli_select_db($db, "SYSTEM") or die( "<h5>Fatal Error</h5>\n\n<p>Unable to access database.\n</p>");
 	$confquery = mysqli_query($db, "select CKEY,CVAL from CONFIG where CKEY = 'SID' or CKEY = 'INSTALLDATE'");
 	$adminemail = "NONE";
@@ -67,7 +76,7 @@ else {
 				<div class="column" style="width: 15%; min-width: 220px; pointer-events: none; user-select: none;"><img src="/images/Luminum.png" style="width: 200px; height: 200px;"></div>
 				<div class="column" style="width: 40%; text-align: left; padding-right: 20px;">
 					<table style="border: 0; width: 800px;">
-						<tr><td style="color: #444; background-color: transparent; border: 0;">Luminum Server Version:</td><td style="color: #444; background-color: transparent; border: 0; font-weight: normal;">0.0.2</td></tr>
+						<tr><td style="color: #444; background-color: transparent; border: 0;">Luminum Server Version:</td><td style="color: #444; background-color: transparent; border: 0; font-weight: normal;"><?php print $serverversion; ?></td></tr>
 						<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Server ID:</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: normal;\">$serverid</td></tr>\n"; ?>
 						<tr><td style="color: #444; background-color: transparent; border: 0;">License:</td><td style="color: #444; background-color: transparent; border: 0; font-weight: normal;">Community</td></tr>
 						<tr><td style="color: #444; background-color: transparent; border: 0;">Original Install Date:</td><td style="color: #444; background-color: transparent; border: 0; font-weight: normal;"><?php print $installdate; ?></td></tr>

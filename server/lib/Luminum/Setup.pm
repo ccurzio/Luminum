@@ -282,7 +282,9 @@ sub run {
 	# --- Step 1: sync code from the source tree ------------------------------
 	$step->("Synchronizing server files...");
 	$log->("Synchronizing server files from $srcdir ...");
-	for my $item (qw(broker.pl mkprovision.pl luminum-backup.pl luminum-config.pl lib sql)) {
+	# VERSION is the single definition of the server version (the console's
+	# System Information page reads it from the install root).
+	for my $item (qw(broker.pl VERSION mkprovision.pl luminum-backup.pl luminum-config.pl lib sql)) {
 		my $s = "$srcdir/$item";
 		my $d = "$root/$item";
 		next unless -e $s;
@@ -1412,6 +1414,9 @@ sub migrate_users {
 	my %defs = (
 		EMAIL      => "EMAIL tinytext DEFAULT NULL",
 		PHONE      => "PHONE tinytext NOT NULL DEFAULT ''",
+		# The user's display timezone (an IANA identifier like
+		# "America/New_York"); NULL until the user specifies one.
+		TIMEZONE   => "TIMEZONE tinytext DEFAULT NULL",
 		TYPE       => "TYPE tinytext NOT NULL DEFAULT 'local'",
 		REGDATE    => "REGDATE datetime NOT NULL DEFAULT '1970-01-01 00:00:00'",
 		CHANGEPASS => "CHANGEPASS tinyint(1) NOT NULL DEFAULT 0",

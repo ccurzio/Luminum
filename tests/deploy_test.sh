@@ -1451,6 +1451,13 @@ check "database: SYSTEM.MEMHIST table exists" \
 code=$(curl -k -s -o "$RUN/sysinfo.html" -w '%{http_code}' -b "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/index.php?view=sysinfo")
 check "console: System Information page renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+# The Luminum tab's server version comes from the VERSION file at the server
+# tree root (the single definition the installer syncs to the install root),
+# not a hardcoded string in the page.
+SV=$(cat "$REPO/server/VERSION")
+SVGOT=$(grep -o 'Luminum Server Version:</td><td[^>]*>[^<]*' "$RUN/sysinfo.html" 2>/dev/null | sed 's/.*>//')
+check "console: sysinfo shows the server version from the VERSION file" \
+    $([ "$SVGOT" = "$SV" ]; echo $?) "got: $SVGOT want: $SV"
 check "console: Memory tab markup present" \
     $(grep -q 'id="Memory"' "$RUN/sysinfo.html" 2>/dev/null \
         && grep -q '/images/ram.png' "$RUN/sysinfo.html" 2>/dev/null; echo $?)

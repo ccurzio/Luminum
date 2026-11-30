@@ -424,6 +424,8 @@ CREATE TABLE IF NOT EXISTS `USERS` (
   `PASSWORD` tinytext NOT NULL,
   `EMAIL` tinytext DEFAULT NULL,
   `PHONE` tinytext NOT NULL,
+  -- the user's display timezone: an IANA identifier (e.g. 'America/New_York'); NULL until the user specifies one
+  `TIMEZONE` tinytext DEFAULT NULL,
   `TYPE` tinytext NOT NULL,
   `ROLE` tinyint(4) DEFAULT NULL,
   `REGDATE` datetime NOT NULL,

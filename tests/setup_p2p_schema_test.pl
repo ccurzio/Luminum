@@ -211,6 +211,10 @@ check("fresh install: no STATUS migration logged",
 check("fresh install: P2P column present",
     column_type("CLIENTS", "STATUS", "P2P") eq "tinyint(1)",
     "type=[" . column_type("CLIENTS", "STATUS", "P2P") . "]");
+check("fresh install: USERS.TIMEZONE present and nullable",
+    column_type("AUTH", "USERS", "TIMEZONE") eq "tinytext"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'AUTH' and TABLE_NAME = 'USERS' and COLUMN_NAME = 'TIMEZONE'") eq "YES",
+    "type=[" . column_type("AUTH", "USERS", "TIMEZONE") . "]");
 check("fresh install: CONTENT.PKGHOLDERS created", table_exists("CONTENT", "PKGHOLDERS"));
 check("fresh install: CLIENTS.P2PTOKENS created", table_exists("CLIENTS", "P2PTOKENS"));
 check("fresh install: CLIENTS.P2PTRANSFERS created", table_exists("CLIENTS", "P2PTRANSFERS"));
@@ -246,6 +250,23 @@ check("DOWNLOADTIMEOUT migration: column added is logged",
 check("DOWNLOADTIMEOUT migration: column present",
     column_type("CONTENT", "PACKAGES", "DOWNLOADTIMEOUT") eq "tinytext",
     "type=[" . column_type("CONTENT", "PACKAGES", "DOWNLOADTIMEOUT") . "]");
+
+# 5. AUTH.USERS predates the TIMEZONE column (a pre-timezone install) ->
+#    the migrate_users column sweep re-adds it. Simulate by dropping the
+#    column the fresh install just created, then re-running the installer.
+#
+$out = `$cli -S $sock -u root -ptestrootpw -e "ALTER TABLE AUTH.USERS DROP COLUMN TIMEZONE" 2>&1`;
+check("AUTH.USERS.TIMEZONE dropped to simulate a pre-timezone install", $? == 0, $out);
+skip_all("could not drop AUTH.USERS.TIMEZONE: $out") unless $? == 0;
+
+($rc, $o) = run_setup("$tmp/root5", "lumpp5");
+check("TIMEZONE migration: install succeeds", $rc == 0, $o);
+check("TIMEZONE migration: column added is logged",
+    $o =~ /AUTH\.USERS: added missing column TIMEZONE/, $o);
+check("TIMEZONE migration: column present and nullable",
+    column_type("AUTH", "USERS", "TIMEZONE") eq "tinytext"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'AUTH' and TABLE_NAME = 'USERS' and COLUMN_NAME = 'TIMEZONE'") eq "YES",
+    "type=[" . column_type("AUTH", "USERS", "TIMEZONE") . "]");
 
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";
