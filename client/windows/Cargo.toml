@@ -1,6 +1,6 @@
 [package]
 name = "luminum-client-windows"
-version = "0.2.0"
+version = "0.2.5"
 edition = "2021"
 
 # The deliverable binary keeps its historical name regardless of the (unique,

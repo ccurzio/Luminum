@@ -60,7 +60,7 @@ use ed25519_dalek::SigningKey;
 use luminum_core::{Envelope, new_envelope, uuid4, is_uuid4, frame_read, frame_write, spki_der, spki_to_raw, fingerprint, sign_envelope, verify_envelope};
 use std::sync::{LazyLock, Mutex};
 
-const VER: &str = "0.2.0";
+const VER: &str = "0.2.5";
 const IPORT: u16 = 10704;
 // The P2P peer listener (docs/p2p.md 2): client<->client file transfer under a
 // server-signed grant. Bound at startup like IPORT; mutual TLS.
@@ -827,8 +827,16 @@ fn certrenew_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 	});
 	let mut msg = new_envelope("client", &uid, "core", "certrenew", "noreg", Some(data));
 	sign_envelope(&mut msg, &seed);
-	let server_host = ccfg.get("SHOST").unwrap();
-	let server_port = ccfg.get("SPORT").unwrap();
+	// A registered endpoint without a bootstrap address cannot reach the
+	// re-issue path: log and skip (this is a one-shot - the next start
+	// retries) instead of panicking on the missing config.
+	let (server_host, server_port) = match (ccfg.get("SHOST"), ccfg.get("SPORT")) {
+		(Some(h), Some(p)) => (h.as_str(), p.as_str()),
+		_ => {
+			dbout(debug, 1, "Certificate re-issue skipped: no bootstrap address on file (SHOST/SPORT); will retry on the next start.");
+			return;
+		}
+	};
 
 	match server_send_once(server_host, server_port, &crt_path(), &msg) {
 		Ok(response) => {
@@ -979,8 +987,16 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 
 	let mut msg = new_envelope("client", "0", "core", "register", "noreg", Some(data));
 	sign_envelope(&mut msg, &seed);
-	let server_host = ccfg.get("SHOST").unwrap();
-	let server_port = ccfg.get("SPORT").unwrap();
+	// An unregistered endpoint without a bootstrap address cannot register:
+	// log and degrade (the MQTT control channel starts without credentials
+	// and logs its own gap) instead of panicking on the missing config.
+	let (server_host, server_port) = match (ccfg.get("SHOST"), ccfg.get("SPORT")) {
+		(Some(h), Some(p)) => (h.as_str(), p.as_str()),
+		_ => {
+			dbout(debug, 1, "Registration skipped: no bootstrap address on file (SHOST/SPORT); will retry on the next start.");
+			return;
+		}
+	};
 
 	match server_send(server_host, server_port, &crt_path(), &msg, debug) {
 		Ok(response) => {
@@ -1166,8 +1182,15 @@ fn deregister_with_server(debug: bool) {
 
 	let mut msg = new_envelope("client", &uid, "core", "unregister", "noreg", None);
 	sign_envelope(&mut msg, &seed);
-	let server_host = ccfg.get("SHOST").unwrap();
-	let server_port = ccfg.get("SPORT").unwrap();
+	// A one-shot command reports a missing bootstrap address like every
+	// other failure here (logged exit 1) instead of panicking.
+	let (server_host, server_port) = match (ccfg.get("SHOST"), ccfg.get("SPORT")) {
+		(Some(h), Some(p)) => (h.as_str(), p.as_str()),
+		_ => {
+			dbout(debug, 1, "No bootstrap address on file (SHOST/SPORT); cannot authenticate the deregistration.");
+			process::exit(1);
+		}
+	};
 
 	match server_send_once(server_host, server_port, &crt_path(), &msg) {
 		Ok(response) => {
@@ -2766,6 +2789,14 @@ async fn run_client(debug: bool) {
 		dbout(debug, 4, "No client TLS certificate on file. Requesting a certificate re-issue...");
 		certrenew_with_server(debug, &ccfg);
 	}
+
+	// Re-read the configuration: the re-issue path (above) may have generated
+	// and persisted the signing keypair, which the in-memory snapshot does not
+	// reflect. Every component below (P2P context, MQTT LWT, check-ins) loads
+	// the keypair from this snapshot - a stale one makes each of them
+	// regenerate a fresh keypair, so the LWT would end up signed with a
+	// different key than the one ultimately stored.
+	ccfg = parse_clientconfig(debug);
 
 	// Sensor definitions table (protocol §7.3): the home for sensor scripts
 	// pushed by the server in core/config commands.
