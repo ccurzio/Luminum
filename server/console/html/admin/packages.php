@@ -738,7 +738,28 @@ document.getElementById('cancel').addEventListener('click', function (e) {
 		message: 'You have made changes to this package that have not been saved. Leave without saving them?',
 		buttons: [
 			{ label: 'Go Back', onclick: function () { LuminumOverlay.hide(); } },
-			{ label: 'Leave', onclick: function () { LuminumOverlay.hide(); window.location.href = '/index.php?view=packages'; } }
+			{ label: 'Leave', onclick: function () {
+				LuminumOverlay.hide();
+				// Best-effort immediate cleanup of the files this form
+				// registered but will not save (the server only deletes
+				// rows nothing references). Exits that never get here
+				// (back button, closed tab) are covered by the broker's
+				// periodic orphan sweep.
+				var ids = [];
+				Object.keys(pkgFiles).forEach(function (os) {
+					pkgFiles[os].forEach(function (f) {
+						if (ids.indexOf(f.fileid) === -1) { ids.push(f.fileid); }
+					});
+				});
+				if (ids.length > 0) {
+					fetch('/api/upload.php?action=discard', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content },
+						body: JSON.stringify({ ids: ids })
+					}).catch(function () { });
+				}
+				window.location.href = '/index.php?view=packages';
+			} }
 		]
 	});
 	});

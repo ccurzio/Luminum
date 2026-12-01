@@ -77,7 +77,13 @@ hash/dedupe/move steps, in PHP) so the console's create-package form can attach
 the file without waiting for a scan tick. The scan still covers the http
 staging directory as a safety net for a finish whose registration step failed
 (the DONE row lets it resolve the original name), and a re-upload of the same
-content dedupes onto the existing `FILES` row.
+content dedupes onto the existing `FILES` row. Files the create-package form
+registered but never saved are cleaned up the same way: the form's Cancel/Leave
+fires an immediate **discard** (upload API `?action=discard`, which deletes a
+`FILES` row only when no `PKGFILES` row references it), and the broker's
+periodic scan runs an **orphan sweep** over `FILES` rows with no `PKGFILES`
+reference staged more than 24 h ago (row + blob) as the safety net for exits
+that never reach the discard (back button, closed tab).
 
 **Cataloged, not authorized.** A file in the repository is inert: it becomes
 distributable only when an administrator attaches it to a package (console, later

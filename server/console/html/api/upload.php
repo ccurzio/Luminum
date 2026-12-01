@@ -30,6 +30,15 @@
 //           the original name), and a re-upload dedupes onto the same
 //           FILES row.
 //
+//   discard JSON { "ids": [ <fileid>, ... ] }
+//           The create form's Cancel/Leave cleanup: deletes the FILES
+//           rows (and their blobs) for files the form registered but
+//           will not save. A row is only deleted when nothing references
+//           it (no PKGFILES rows) - a re-upload of content already
+//           attached to a saved package dedupes to that row and survives.
+//           Exits that never reach this action (back button, closed tab)
+//           are covered by the broker's orphan sweep (Luminum::Repo).
+//
 // Role gate: ROLE <= 2 (the same gate as package creation in
 // admin/packages.php). The REPOHTTP vector must be Enabled in
 // SYSTEM.CONFIG (checked at init; an in-flight upload may still finish
@@ -242,6 +251,38 @@ if ($action === 'finish') {
 		$fileid = (int)$row['ID'];
 	}
 	json_out(['ok' => true, 'finished' => true, 'fileid' => $fileid, 'sha256' => $sha, 'size' => (int)$up['SIZE']]);
+}
+
+if ($action === 'discard') {
+	$body = json_decode(file_get_contents('php://input'), true);
+	$ids = [];
+	foreach ((array)($body['ids'] ?? []) as $i) {
+		if (is_string($i) && preg_match('/^[1-9][0-9]{0,9}$/', $i) && !in_array((int)$i, $ids, true)) {
+			$ids[] = (int)$i;
+		}
+	}
+	$deleted = 0;
+	foreach ($ids as $id) {
+		$result = api_query($db, "select SHA256 from FILES where ID = $id", 'CONTENT');
+		$row = mysqli_fetch_assoc($result);
+		if ($row === null) {
+			continue;
+		}
+		// Reference-checked in the delete itself: a package saved between
+		// the form's Leave click and this request keeps its file.
+		// mysqli_query() returns a boolean (not a result object) for
+		// DELETE, so the row count comes from mysqli_affected_rows().
+		api_query($db, "delete from FILES where ID = $id and not exists (select 1 from PKGFILES where FILEID = $id)", 'CONTENT');
+		if (mysqli_affected_rows($db) === 1) {
+			// SHA256 is unique, so the deleted row was the blob's only
+			// name. unlink is governed by the store dir's permissions
+			// (group-writable, see Setup.pm), not the blob's owner.
+			$blob = "$contentRoot/files/" . substr($row['SHA256'], 0, 2) . "/" . substr($row['SHA256'], 2, 2) . "/" . $row['SHA256'];
+			@unlink($blob);
+			$deleted++;
+		}
+	}
+	json_out(['ok' => true, 'deleted' => $deleted]);
 }
 
 json_error('Unknown action', 400);

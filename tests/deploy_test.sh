@@ -740,6 +740,8 @@ check "console: the selected-file panel shows the size, no hash readout" \
     $(grep -qF 'Selected File Size:' "$RUN/package-new.html" 2>/dev/null \
         && ! grep -qF 'SHA-256 Hash:' "$RUN/package-new.html" 2>/dev/null \
         && ! grep -qF 'MD5 Hash:' "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the Cancel/Leave button fires the upload discard cleanup" \
+    $(grep -qF "action=discard" "$RUN/package-new.html" 2>/dev/null; echo $?)
 
 head -c 65537 /dev/urandom > "$RUN/pkgfile.bin"
 UPINIT=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
@@ -772,6 +774,25 @@ UPFILEID2=$(echo "$UPFIN2" | python3 -c 'import json,sys; print(json.load(sys.st
 check "upload: identical content dedupes to the same catalog id" \
     $([ "$UPFILEID2" = "$UPFILEID" ] && [ "$(dbq "select count(*) from CONTENT.FILES;")" = "1" ]; echo $?) \
     "first: $UPFILEID, second: $UPFILEID2"
+# The create form's Cancel/Leave cleanup: a file the form registered but
+# will not save is discarded (row + blob) when nothing references it.
+head -c 4096 /dev/urandom > "$RUN/pkgdiscard.bin"
+UPINITD=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d '{"name":"pkgdiscard.bin","size":4096}' "https://127.0.0.1:$WPORT/api/upload.php?action=init")
+UPIDD=$(echo "$UPINITD" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+curl -k -s -b "$RUN/cookies" -H "Content-Type: application/octet-stream" -H "X-CSRF-Token: $CSRF" \
+    --data-binary @"$RUN/pkgdiscard.bin" "https://127.0.0.1:$WPORT/api/upload.php?action=chunk&id=$UPIDD" > /dev/null
+UPFIND=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d "{\"id\":\"$UPIDD\"}" "https://127.0.0.1:$WPORT/api/upload.php?action=finish")
+UPDISCID=$(echo "$UPFIND" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("fileid",""))')
+UPDISCSHA=$(echo "$UPFIND" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha256",""))')
+UPDISC=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d "{\"ids\":[\"$UPDISCID\"]}" "https://127.0.0.1:$WPORT/api/upload.php?action=discard")
+check "upload: discard of an unreferenced file deletes the row and blob" \
+    $(echo "$UPDISC" | grep -q '"deleted":1' \
+        && [ "$(dbq "select count(*) from CONTENT.FILES where ID='$UPDISCID';")" = "0" ] \
+        && [ ! -f "$ROOT/content/files/${UPDISCSHA:0:2}/${UPDISCSHA:2:2}/$UPDISCSHA" ]; echo $?) \
+    "got: $UPDISC"
 
 # A POST without the CSRF token is a forged cross-site submission: it is
 # rejected (err=csrf back to the form) and inserts nothing.
@@ -818,6 +839,20 @@ check "package row stored with the posted fields" \
     "got: $prow"
 check "package file attached as a PKGFILES row with the catalog name as path" \
     $([ "$(dbq "select concat(OS,'|',FILEID,'|',PATH) from CONTENT.PKGFILES where PKGID=(select ID from CONTENT.PACKAGES where NAME='Deploy Test Package');")" = "Linux|$UPFILEID|pkgfile.bin" ]; echo $?)
+# A file already attached to a saved package survives a discard (the delete
+# is reference-checked): a Leave click cannot strip a file from a package
+# saved between the click and the request.
+UPDISC2=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d "{\"ids\":[\"$UPFILEID\"]}" "https://127.0.0.1:$WPORT/api/upload.php?action=discard")
+check "upload: discard of a package-attached file deletes nothing" \
+    $(echo "$UPDISC2" | grep -q '"deleted":0' \
+        && [ "$(dbq "select count(*) from CONTENT.FILES where ID='$UPFILEID';")" = "1" ] \
+        && [ -f "$ROOT/content/files/${UPSHA:0:2}/${UPSHA:2:2}/$UPSHA" ]; echo $?) \
+    "got: $UPDISC2"
+code=$(curl -k -s -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" \
+    -d "{\"ids\":[\"$UPFILEID\"]}" "https://127.0.0.1:$WPORT/api/upload.php?action=discard")
+check "upload: tokenless discard rejected (403)" $([ "$code" = "403" ]; echo $?) "got: $code"
 
 # An enabled OS without files is rejected (the deploy API can never deploy a
 # fileless package), and a duplicate name is rejected.

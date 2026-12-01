@@ -38,6 +38,15 @@ our $STABLE_SECS = 10;
 # file), as are orphan temp files whose row is gone.
 our $UPLOAD_STALE_SECS = 86400;
 
+# FILES rows never attached to a package (no PKGFILES reference) and
+# staged longer ago than this are swept (row + blob): they are uploads the
+# create-package form registered but the user never saved (cancelled, back
+# button, closed tab). The console's Cancel/Leave fires an immediate
+# discard (api/upload.php ?action=discard); this sweep is the safety net
+# for exits that never reach it. A file attached to a saved package is
+# protected by its PKGFILES rows regardless of age.
+our $ORPHAN_STALE_SECS = 86400;
+
 # Layout -----------------------------------------------------------------
 
 sub staging_dir {
@@ -234,10 +243,35 @@ sub sweep_uploads {
 	return 1;
 }
 
+# Sweep orphaned repository files: FILES rows with no PKGFILES reference
+# and a STAGED timestamp older than $ORPHAN_STALE_SECS are deleted along
+# with their blob (SHA256 is unique, so the row is the blob's only name).
+# The delete re-checks the reference so a package saved between the select
+# and the delete survives.
+sub sweep_orphans {
+	my ($contentdbh, $root, $log) = @_;
+	my $cutoff = time() - $ORPHAN_STALE_SECS;
+	my $orph = $contentdbh->prepare(q{select ID, SHA256 from FILES
+		where STAGED < from_unixtime(?)
+		  and not exists (select 1 from PKGFILES where PKGFILES.FILEID = FILES.ID)});
+	$orph->execute($cutoff);
+	while (my ($id, $sha) = $orph->fetchrow_array()) {
+		my $n = $contentdbh->do(q{delete from FILES where ID = ?
+			and not exists (select 1 from PKGFILES where PKGFILES.FILEID = ?)},
+			undef, $id, $id);
+		next unless $n;
+		my $path = store_path($root, $sha);
+		unlink($path) if -e $path;
+		$log->("repo: swept orphan file $id ($sha, never attached to a package)") if $log;
+	}
+	return 1;
+}
+
 # The broker's periodic entry point (60 s tick): bootstrap the layout,
-# scan every enabled vector, and sweep stale uploads. $a{contentdbh} and
-# $a{sysdbh} are live DBI handles (CONTENT and SYSTEM); $a{root} is the
-# content root (<install root>/content); $a{log} is a coderef.
+# sweep stale uploads and orphaned files, and scan every enabled vector.
+# $a{contentdbh} and $a{sysdbh} are live DBI handles (CONTENT and SYSTEM);
+# $a{root} is the content root (<install root>/content); $a{log} is a
+# coderef.
 sub scan {
 	my (%a) = @_;
 	my $log = $a{log} || sub { };
@@ -251,6 +285,7 @@ sub scan {
 		return;
 	}
 	sweep_uploads($contentdbh, $root, $log);
+	sweep_orphans($contentdbh, $root, $log);
 	my @vectors = eval { enabled_vectors($sysdbh) };
 	if ($@) {
 		$log->("repo: cannot read vector configuration: $@");

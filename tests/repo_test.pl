@@ -16,6 +16,9 @@
 #      files, and leaves recent in-flight uploads alone
 #   7. the scan() entry point registers a drop in an enabled vector
 #      (smb) end to end
+#   8. sweep_orphans removes stale FILES rows nothing references (the
+#      create form's cancelled uploads) with their blobs, and leaves
+#      attached and fresh files alone
 #
 # Spins up a scratch MariaDB, applies server/sql/schema.sql, and drives
 # the module against a temporary content root.
@@ -27,6 +30,7 @@ use strict;
 use warnings;
 use FindBin qw($Bin);
 use File::Path qw(make_path remove_tree);
+use File::Basename qw(dirname);
 use Digest::SHA qw(sha256_hex);
 use Time::HiRes qw(sleep);
 
@@ -302,6 +306,44 @@ close($fh);
 age($nfsdrop);
 Luminum::Repo::scan(root => $root, contentdbh => $dbh, sysdbh => $sysdb, log => sub { });
 check("scan: disabled vector left untouched", !files_row(sha256_hex("waiting content\n")) && -e $nfsdrop);
+
+# 8. sweep_orphans ----------------------------------------------------------------
+# A FILES row is an orphan when nothing references it (no PKGFILES rows)
+# and it was staged longer ago than $ORPHAN_STALE_SECS: the create-package
+# form registered it but the user never saved the package.
+my $ocontent = "orphan file content\n";
+my $osha = sha256_hex($ocontent);
+$dbh->do(q{insert into FILES (SHA256,SIZE,NAME,VIA,STAGED) values (?,?,?,?,date_sub(now(), interval 2 day))},
+    undef, $osha, length($ocontent), "orphan.zip", "http");
+my $opath = "$root/files/" . substr($osha, 0, 2) . "/" . substr($osha, 2, 2) . "/$osha";
+make_path(dirname($opath));
+open($fh, '>:raw', $opath) or die $!;
+print $fh $ocontent;
+close($fh);
+# an old file attached to a package -> protected by its PKGFILES row
+my $pcontent = "attached file content\n";
+my $psha = sha256_hex($pcontent);
+$dbh->do(q{insert into FILES (SHA256,SIZE,NAME,VIA,STAGED) values (?,?,?,?,date_sub(now(), interval 2 day))},
+    undef, $psha, length($pcontent), "attached.zip", "http");
+my $ppath = "$root/files/" . substr($psha, 0, 2) . "/" . substr($psha, 2, 2) . "/$psha";
+make_path(dirname($ppath));
+open($fh, '>:raw', $ppath) or die $!;
+print $fh $pcontent;
+close($fh);
+$dbh->do(q{insert into PKGFILES (PKGID,OS,FILEID,PATH) values (?,?,?,?)},
+    undef, 1, "Linux", $dbh->selectrow_array("select ID from FILES where SHA256 = ?", undef, $psha), "attached.zip");
+# a fresh orphan (staged now) -> not yet sweepable
+my $fcontent = "fresh orphan content\n";
+my $fsha = sha256_hex($fcontent);
+$dbh->do(q{insert into FILES (SHA256,SIZE,NAME,VIA,STAGED) values (?,?,?,?,now())},
+    undef, $fsha, length($fcontent), "fresh.zip", "http");
+
+Luminum::Repo::sweep_orphans($dbh, $root, sub { });
+check("orphan sweep: stale unreferenced row removed", !files_row($osha));
+check("orphan sweep: stale unreferenced blob removed", !-e $opath);
+check("orphan sweep: attached old row kept", defined files_row($psha));
+check("orphan sweep: attached old blob kept", -e $ppath);
+check("orphan sweep: fresh orphan kept", defined files_row($fsha));
 
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";
