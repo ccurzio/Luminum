@@ -127,7 +127,14 @@ sub register {
 	}
 
 	my $dest = store_path($root, $sha);
-	make_path(dirname($dest), { mode => 0750 });
+	my $dir = dirname($dest);
+	make_path($dir, { mode => 0770 });
+	# The store is shared with the web user (php-fpm registers HTTP uploads
+	# directly into it): umask may have stripped the group-write bit from
+	# the make_path mode, so enforce it on both levels the web user must be
+	# able to add to. The setgid bit is kept (02770, not 0770) so every
+	# later {bb} mkdir - by either side - inherits the web group.
+	chmod(02770, dirname($dir), $dir);
 	unless (rename($path, $dest)) {
 		# rename(2) fails across devices; the repository and staging share
 		# one filesystem in practice, but fall back to copy+unlink so a

@@ -238,13 +238,16 @@ sub run {
 	fix_traversal($root) if $> == 0;
 
 	# --- File repository content/ tree (docs/p2p.md Phase 0) -----------------
-	# The broker (root) runs the discovery scan and owns the content-addressed
-	# store; the web user (php-fpm) writes chunked-upload temp files into
-	# staging/http/. Both must write under content/, so the tree is
-	# root:<webgroup> with group-write on staging/http. Set up here rather than
-	# by the broker's runtime bootstrap because only the installer knows the
-	# web user; the runtime bootstrap is a fallback for a deleted tree and
-	# cannot set cross-user ownership.
+	# The broker (root) runs the discovery scan; the web user (php-fpm) writes
+	# chunked-upload temp files into staging/http/ AND moves a completed HTTP
+	# upload into the content-addressed store when the upload's finish action
+	# registers it. Both sides write under content/ - staging/http and the
+	# files/ store are root:<webgroup> with group-write (files/ setgid, so
+	# the {aa}/{bb} subdirectories either side creates inherit the web group
+	# and stay writable by both). Set up here rather than by the broker's
+	# runtime bootstrap because only the installer knows the web user; the
+	# runtime bootstrap is a fallback for a deleted tree and cannot set
+	# cross-user ownership.
 	{
 		my @content = (
 			"$root/content",
@@ -265,16 +268,7 @@ sub run {
 				chmod(0750, @content);
 				}
 			else {
-				chown(0, $webgid, @content);
-				# Broker-only paths: the web user traverses/reads but does not
-				# write the CAS store or the nfs/smb staging drops.
-				chmod(0750, "$root/content", "$root/content/files",
-					"$root/content/staging", "$root/content/staging/nfs",
-					"$root/content/staging/smb");
-				# Group-writable: php-fpm (the web user) creates and renames
-				# upload temp files here; the broker (root, the owner) moves
-				# them into the store.
-				chmod(0770, "$root/content/staging/http");
+				content_store_perms($root, $webgid, @content);
 				}
 			}
 		}
@@ -2115,6 +2109,56 @@ sub detect_web_user {
 		return ($name, ($gr[0] || $name), $pw[2], $pw[3]);
 		}
 	die "[setup] no suitable web user found\n";
+	}
+
+# Shared content/ layout for a root install with a known web user (called
+# from run()): the broker (root) and the web user (php-fpm) both write
+# under content/ - the web user stages chunked uploads into staging/http/
+# and moves a completed HTTP upload into the content-addressed store when
+# the upload's finish action registers it. staging/http and files/ are
+# root:<webgroup> with group-write (files/ setgid, so the {aa}/{bb}
+# subdirectories either side creates inherit the web group and stay
+# writable by both).
+sub content_store_perms {
+	my ($root, $webgid, @content) = @_;
+	chown(0, $webgid, @content);
+	# Broker-only paths: the web user traverses/reads but does not write
+	# the nfs/smb staging drops.
+	chmod(0750, "$root/content",
+		"$root/content/staging", "$root/content/staging/nfs",
+		"$root/content/staging/smb");
+	# Shared store: the broker (root) moves files in from the staging
+	# scans and the web user (php-fpm) moves them in directly when an HTTP
+	# upload finishes. Setgid + group-write so the {aa}/{bb} subdirectories
+	# either side creates inherit the web group and stay writable by both.
+	chmod(02770, "$root/content/files");
+	# Normalize the {aa}/{bb} subdirectories a pre-sharing install (or the
+	# broker) already created: same group, same mode. The store is exactly
+	# two levels deep.
+	if (opendir(my $adh, "$root/content/files")) {
+		for my $aa (sort readdir($adh)) {
+			next unless $aa =~ /^[0-9a-f]{2}$/;
+			my $aad = "$root/content/files/$aa";
+			next unless -d $aad;
+			chown(0, $webgid, $aad);
+			chmod(02770, $aad);
+			my $bhd;
+			unless (opendir($bhd, $aad)) { next; }
+			for my $bb (sort readdir($bhd)) {
+				next unless $bb =~ /^[0-9a-f]{2}$/;
+				my $bbd = "$aad/$bb";
+				next unless -d $bbd;
+				chown(0, $webgid, $bbd);
+				chmod(02770, $bbd);
+			}
+			closedir($bhd);
+			}
+		closedir($adh);
+		}
+	# Group-writable: php-fpm (the web user) creates and renames upload
+	# temp files here; the broker (root, the owner) moves the ones the
+	# finish action left staged into the store.
+	chmod(0770, "$root/content/staging/http");
 	}
 
 # Locate a php-fpm binary.

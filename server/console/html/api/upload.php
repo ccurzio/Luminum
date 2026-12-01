@@ -210,8 +210,18 @@ if ($action === 'finish') {
 		$fileid = (int)$drow['ID'];
 	} else {
 		$dest = "$contentRoot/files/" . substr($sha, 0, 2) . "/" . substr($sha, 2, 2) . "/$sha";
-		if (!is_dir(dirname($dest)) && !mkdir(dirname($dest), 0750, true)) {
-			json_error('Unable to create the repository store directory', 500);
+		if (!is_dir(dirname($dest))) {
+			if (!mkdir(dirname($dest), 0770, true)) {
+				json_error('Unable to create the repository store directory', 500);
+			}
+			// The store is shared with the broker (root): the installer makes
+			// content/files setgid + group-writable so the {aa}/{bb} levels
+			// inherit the web group. umask strips the group-write bit from
+			// the mkdir mode, so enforce it on both levels the broker must
+			// be able to add to (keeping setgid so later mkdirs inherit the
+			// web group).
+			@chmod("$contentRoot/files/" . substr($sha, 0, 2), 02770);
+			@chmod(dirname($dest), 02770);
 		}
 		if (file_exists($dest) || !rename($final, $dest)) {
 			// rename(2) fails across devices; the repository and staging

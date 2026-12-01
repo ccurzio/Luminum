@@ -126,6 +126,36 @@ PERL5LIB="$PERL_LIBS" perl "$SETUP" --noninteractive --yes --no-start \
     > "$RUN/setup.log" 2>&1
 check "installer completed (provisioning)" $([ $? -eq 0 ]; echo $?) "see $RUN/setup.log"
 
+# --- content store permissions (shared between the broker and the web user) --
+# The HTTP upload's finish action (php-fpm, the web user) moves files into
+# the content-addressed store, and the broker (root) does the same from the
+# staging scan: content/files must be setgid + group-writable, and the
+# {aa}/{bb} subdirectories either side creates must stay writable by both.
+# A store dir that is only root-writable is exactly the "Unable to create
+# the repository store directory" upload failure. The installer only sets
+# this layout when it runs as root (it cannot know the web user otherwise),
+# so these checks apply to root-driven installs only - an unprivileged test
+# install is single-user and the store is trivially writable.
+if [ "$(id -u)" = 0 ] && id www-data >/dev/null 2>&1; then
+    check "content store: content/files is setgid + group-writable (2770)" \
+        $([ "$(stat -c %a "$ROOT/content/files")" = "2770" ]; echo $?) \
+        "mode=$(stat -c %a "$ROOT/content/files" 2>/dev/null)"
+    su -s /bin/sh www-data -c "mkdir -p '$ROOT/content/files/be/ef'" 2>/dev/null
+    check "content store: the web user can create {aa}/{bb} store dirs" \
+        $([ -d "$ROOT/content/files/be/ef" ]; echo $?)
+    check "content store: a web-created store dir inherits the web group" \
+        $([ "$(stat -c %G "$ROOT/content/files/be/ef" 2>/dev/null)" = "www-data" ]; echo $?) \
+        "group=$(stat -c %G "$ROOT/content/files/be/ef" 2>/dev/null)"
+    # The broker's shape: root creates the dirs, setgid + group-writable
+    # (Repo.pm's make_path + chmod 02770).
+    mkdir -p "$ROOT/content/files/ca" && chmod 02770 "$ROOT/content/files/ca" && mkdir -m 02770 "$ROOT/content/files/ca/fe"
+    su -s /bin/sh www-data -c "touch '$ROOT/content/files/ca/fe/blob'" 2>/dev/null
+    check "content store: the web user can add to a broker-created dir" \
+        $([ -f "$ROOT/content/files/ca/fe/blob" ]; echo $?)
+else
+    check "content store: cross-user checks skipped (installer not run as root, or no www-data)" 0
+fi
+
 # --- verify the installer's mosquitto provisioning ---------------------------
 check "mosquitto.conf was generated" $([ -s "$ROOT/config/mosquitto/mosquitto.conf" ]; echo $?)
 check "mosquitto TLS leaf was generated" $([ -s "$ROOT/config/ssl/mosquitto.crt" ]; echo $?)
