@@ -471,6 +471,13 @@ struct ValidGrant {
 	pkgid: u64,
 	aid: String,
 	files: Vec<GrantFile>,
+	// The per-OS package command line (the grant's `pkgcmd` field) and its
+	// completion timeout in seconds (`pkgcmd_secs`): the requester runs the
+	// command in the package's install directory after the files land
+	// (docs/p2p.md 5.1). None when the package carries no package command for
+	// the OS (the files are installed but nothing is executed).
+	pkgcmd: Option<String>,
+	pkgcmd_secs: u64,
 }
 
 // The grant's install paths are server-assigned and sanitized at upload; this
@@ -547,7 +554,9 @@ fn validate_grant(p: &P2P, env: &Envelope, now: i64) -> Result<ValidGrant, Strin
 	};
 	let aid = data.get("aid").and_then(|v| v.as_str()).unwrap_or("").to_string();
 	let files = parse_grant_files(data)?;
-	Ok(ValidGrant { token, pkgid, aid, files })
+	let pkgcmd = data.get("pkgcmd").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
+	let pkgcmd_secs = data.get("pkgcmd_secs").and_then(|v| v.as_u64()).unwrap_or(300);
+	Ok(ValidGrant { token, pkgid, aid, files, pkgcmd, pkgcmd_secs })
 }
 
 // Validate a transfer grant on the serving side (docs/p2p.md 5.3, items 3-5):
@@ -583,7 +592,11 @@ fn validate_grant_for_serving(p: &P2P, env: &Envelope, now: i64) -> Result<Valid
 	};
 	let aid = data.get("aid").and_then(|v| v.as_str()).unwrap_or("").to_string();
 	let files = parse_grant_files(data)?;
-	Ok(ValidGrant { token, pkgid, aid, files })
+	// The serving side never runs the package command; the fields are parsed
+	// for struct consistency but unused here.
+	let pkgcmd = data.get("pkgcmd").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
+	let pkgcmd_secs = data.get("pkgcmd_secs").and_then(|v| v.as_u64()).unwrap_or(300);
+	Ok(ValidGrant { token, pkgid, aid, files, pkgcmd, pkgcmd_secs })
 }
 
 // --- Reports (docs/p2p.md 6.2, 10) ---------------------------------------------
@@ -775,6 +788,139 @@ fn receive_file<R: Read + Write>(
 	Ok(())
 }
 
+// --- Package command + action log (docs/p2p.md 5.1) ----------------------------
+
+// Run the package's package command line (the grant's `pkgcmd` field) in the
+// package's install directory (Packages/{pkgid}/). The command line is run
+// through the platform shell (sh -c on Linux/macOS, cmd.exe /c on Windows) so
+// the full command line (pipes, redirects, ...) is honored, with the package
+// directory as the working directory (the command references its installed
+// files by relative path). Bounded by the completion timeout (pkgcmd_secs).
+// Returns (exit_code, stdout, stderr, timed_out, spawn_err): spawn_err is
+// non-empty when the command could not be started (the other fields are then
+// empty/zero), and timed_out is set when the completion timeout elapsed.
+fn run_package_command(p: &P2P, pkgid: u64, command: &str, pkgcmd_secs: u64) -> (i32, String, String, bool, String) {
+	let cwd = format!("{}/Packages/{}", p.base, pkgid);
+	if !Path::new(&cwd).is_dir() {
+		return (-1, String::new(), String::new(), false, format!("install directory missing: {}", cwd));
+	}
+	let osplat = p.osplat;
+	// The session handlers run on their own (non-tokio) threads, so block_on
+	// is safe here (the same pattern publish_report uses for the MQTT client).
+	let result = p.handle.block_on(async move {
+		use std::process::Stdio;
+		use tokio::process::Command;
+		let mut cmd = if osplat == "Windows" {
+			Command::new("cmd.exe")
+		} else {
+			Command::new("sh")
+		};
+		cmd.arg(if osplat == "Windows" { "/c" } else { "-c" }).arg(command);
+		cmd.current_dir(&cwd);
+		cmd.stdin(Stdio::null());
+		cmd.stdout(Stdio::piped());
+		cmd.stderr(Stdio::piped());
+		cmd.kill_on_drop(true);
+		let fut = async {
+			let child = cmd.spawn()?;
+			child.wait_with_output().await
+		};
+		match tokio::time::timeout(Duration::from_secs(pkgcmd_secs), fut).await {
+			Ok(Ok(out)) => Some(Ok(out)),
+			Ok(Err(e)) => Some(Err(e)),
+			Err(_) => None,   // the completion timeout elapsed
+		}
+	});
+	match result {
+		Some(Ok(out)) => {
+			let code = out.status.code().unwrap_or(-1);
+			let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+			let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+			(code, stdout, stderr, false, String::new())
+		}
+		Some(Err(e)) => (-1, String::new(), String::new(), false, format!("could not start the package command: {}", e)),
+		None => (-1, String::new(), String::new(), true, String::new()),
+	}
+}
+
+// Write the per-action log to Actions/{aid}.log: the command executed, its
+// output, and any errors during the process. The Actions directory is created
+// on demand (the installer also creates it alongside Packages/ and
+// Downloads/). The log is the endpoint's record of the action for the
+// operator; the console does not read it.
+fn write_action_log(p: &P2P, valid: &ValidGrant, srcuid: u64, command: &str, code: i32, stdout: &str, stderr: &str, timed_out: bool, spawn_err: &str) {
+	let actions_dir = format!("{}/Actions", p.base);
+	if fs::create_dir_all(&actions_dir).is_err() {
+		p.db(1, &format!("Unable to create the Actions directory ({})", actions_dir));
+		return;
+	}
+	let path = format!("{}/{}.log", actions_dir, valid.aid);
+	let src = if srcuid == 0 { "server".to_string() } else { format!("peer UID {}", srcuid) };
+	let mut s = String::new();
+	s.push_str("=== Luminum Action Log ===\n");
+	s.push_str(&format!("Action ID: {}\n", valid.aid));
+	s.push_str(&format!("Package ID: {}\n", valid.pkgid));
+	s.push_str(&format!("OS: {}\n", p.osplat));
+	s.push_str(&format!("Timestamp: {}\n", Local::now().format("%Y-%m-%dT%H:%M:%S%z")));
+	s.push_str(&format!("Source: {}\n", src));
+	s.push_str("Files:\n");
+	for f in &valid.files {
+		s.push_str(&format!("  - {} ({} bytes, sha256 {})\n", f.path, f.size, f.sha256));
+	}
+	s.push_str("--- Package Command ---\n");
+	s.push_str(&format!("{}\n", command));
+	if !spawn_err.is_empty() {
+		s.push_str("--- Error ---\n");
+		s.push_str(&format!("{}\n", spawn_err));
+	} else {
+		s.push_str("--- Output (stdout) ---\n");
+		s.push_str(&format!("{}\n", stdout));
+		s.push_str("--- Errors (stderr) ---\n");
+		s.push_str(&format!("{}\n", stderr));
+		s.push_str("--- Result ---\n");
+		if timed_out {
+			s.push_str(&format!("TIMED OUT after {}s\n", valid.pkgcmd_secs));
+		} else {
+			s.push_str(&format!("Exit code: {}\n", code));
+		}
+	}
+	if fs::write(&path, s).is_err() {
+		p.db(1, &format!("Unable to write the action log ({})", path));
+	} else {
+		p.db(0, &format!("Action log written ({})", path));
+	}
+}
+
+// Run the package's package command (if any) and write the per-action log.
+// Called after all files are installed (the seed and peer paths). When the
+// package carries no package command for the OS, the log records that (the
+// files are installed but nothing is executed). Returns a short outcome string
+// for the client log.
+fn run_action(p: &P2P, valid: &ValidGrant, srcuid: u64) -> String {
+	match &valid.pkgcmd {
+		None => {
+			write_action_log(p, valid, srcuid, "(none - the package carries no package command for this OS)", 0, "", "", false, "");
+			String::from("no package command (files installed only)")
+		}
+		Some(command) => {
+			p.db(0, &format!("Running the package command ({}s timeout): {}", valid.pkgcmd_secs, command));
+			let (code, stdout, stderr, timed_out, spawn_err) = run_package_command(p, valid.pkgid, command, valid.pkgcmd_secs);
+			write_action_log(p, valid, srcuid, command, code, &stdout, &stderr, timed_out, &spawn_err);
+			if !spawn_err.is_empty() {
+				return format!("package command failed to start: {}", spawn_err);
+			}
+			if timed_out {
+				return format!("package command timed out after {}s", valid.pkgcmd_secs);
+			}
+			if code == 0 {
+				String::from("package command completed (exit 0)")
+			} else {
+				format!("package command exited with code {}", code)
+			}
+		}
+	}
+}
+
 // --- The 10704 seed session (this endpoint is the requester) ------------------
 
 // The 10704 inbound data session (docs/p2p.md 3, 6; protocol 8.3, 8.4). Runs on
@@ -848,6 +994,12 @@ pub fn handle_data_session(p: &P2P, stream: TcpStream, config: Arc<rustls::Serve
 	let stage_dir = format!("{}/Downloads/{}", p.base, &valid.token);
 	fs::remove_dir_all(&stage_dir).ok();
 	p.db(0, &format!("Data channel: package {} received ({} file(s), grant {})", valid.pkgid, valid.files.len(), valid.token));
+	// Run the package's package command (if any) and write the per-action log
+	// (docs/p2p.md 5.1). The transfer is already reported complete (the files
+	// are installed and the requester is now a holder); the package command is
+	// a separate step bounded by the completion timeout.
+	let outcome = run_action(p, &valid, 0);
+	p.db(0, &format!("Data channel: package {} install: {}", valid.pkgid, outcome));
 }
 
 // Fail the session: answer the source's ERR, clean the per-token staging tree,
@@ -1162,6 +1314,10 @@ fn p2p_fetch_walk(p: &P2P, grant: &Envelope, valid: &ValidGrant) {
 				let stage_dir = format!("{}/Downloads/{}", p.base, &valid.token);
 				fs::remove_dir_all(&stage_dir).ok();
 				p.db(0, &format!("P2P: package {} received from peer UID {} ({} file(s), grant {})", valid.pkgid, src_uid, valid.files.len(), valid.token));
+				// Run the package's package command (if any) and write the
+				// per-action log (docs/p2p.md 5.1), as in the seed path.
+				let outcome = run_action(p, valid, src_uid);
+				p.db(0, &format!("P2P: package {} install: {}", valid.pkgid, outcome));
 				return;
 			}
 			Err(err) => {
@@ -1303,8 +1459,14 @@ mod tests {
 	// path, no MQTT (reports are not exercised here), and the runtime handle
 	// (requires a #[tokio::test] context).
 	fn p2p(uid: &str, srvpub: [u8; 32], ring: TokenRing) -> P2P {
+		p2p_with_base(uid, srvpub, ring, &format!("/tmp/luminum_p2p_test_{}", std::process::id()))
+	}
+
+	// A P2P context with an explicit base path (the package-command and
+	// action-log tests need a real directory tree under it).
+	fn p2p_with_base(uid: &str, srvpub: [u8; 32], ring: TokenRing, base: &str) -> P2P {
 		P2P {
-			base: format!("/tmp/luminum_p2p_test_{}", std::process::id()),
+			base: base.to_string(),
 			osplat: "Linux",
 			uid: uid.to_string(),
 			seed: SEED,
@@ -1467,5 +1629,48 @@ mod tests {
 		assert_eq!(pkgid2, 8);
 		conn.close().ok();
 		fs::remove_dir_all(&home).ok();
+	}
+
+	#[tokio::test]
+	async fn grant_with_pkgcmd() {
+		let ring = token_ring_new();
+		let now = Local::now().timestamp();
+		let mut env = grant("42", &uuid4(), now + 300, valid_files(), &SEED);
+		env.data.as_mut().unwrap()["pkgcmd"] = serde_json::json!("/bin/sh ./install.sh");
+		env.data.as_mut().unwrap()["pkgcmd_secs"] = serde_json::json!(120);
+		sign_envelope(&mut env, &SEED);   // re-sign (the data changed)
+		let g = validate_grant(&p2p("42", pub_of(SEED), ring), &env, now).expect("valid grant");
+		assert_eq!(g.pkgcmd.as_deref(), Some("/bin/sh ./install.sh"));
+		assert_eq!(g.pkgcmd_secs, 120);
+	}
+
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn run_action_writes_log() {
+		let home = format!("/tmp/luminum_p2p_action_{}", std::process::id());
+		let _ = fs::remove_dir_all(&home);
+		// Create the package directory with a file (the package command runs
+		// here and references the file by relative path).
+		let pkg_dir = format!("{}/Packages/7", home);
+		fs::create_dir_all(&pkg_dir).unwrap();
+		fs::write(format!("{}/tool", pkg_dir), b"tool").unwrap();
+		let ring = token_ring_new();
+		let now = Local::now().timestamp();
+		let mut env = grant("42", &uuid4(), now + 300, valid_files(), &SEED);
+		env.data.as_mut().unwrap()["pkgcmd"] = serde_json::json!("echo hello && ls");
+		env.data.as_mut().unwrap()["pkgcmd_secs"] = serde_json::json!(30);
+		sign_envelope(&mut env, &SEED);
+		let ctx = p2p_with_base("42", pub_of(SEED), ring, &home);
+		let g = validate_grant(&ctx, &env, now).expect("valid grant");
+		// run_action calls block_on, which cannot run on a tokio worker thread
+		// (the session handlers run on their own threads, not the runtime).
+		let outcome = std::thread::spawn(move || run_action(&ctx, &g, 0)).join().unwrap();
+		assert!(outcome.contains("exit 0"), "outcome: {}", outcome);
+		// The action log is written with the command and its output.
+		let log_path = format!("{}/Actions/cmd-123.log", home);
+		let log = fs::read_to_string(&log_path).expect("action log");
+		assert!(log.contains("echo hello && ls"), "log: {}", log);
+		assert!(log.contains("hello"), "log: {}", log);
+		assert!(log.contains("tool"), "log: {}", log);   // ls output
+		let _ = fs::remove_dir_all(&home);
 	}
 }

@@ -6,7 +6,7 @@
 // (tests/console_package_test.php).
 //
 
-// Maximum package install command length in bytes (the LSCRIPT/MSCRIPT/
+// Maximum package command length in bytes (the LSCRIPT/MSCRIPT/
 // WSCRIPT tinytext columns). A command is a single line run on the
 // endpoint after the package files are in place.
 const LUMINUM_PACKAGE_CMD_MAX = 255;
@@ -77,7 +77,7 @@ function luminum_validate_package_create($post) {
 
 	// Per-OS state: an enabled OS must carry at least one repository file
 	// (a fileless package can never deploy - the deploy API rejects a
-	// package with no files for the target's OS). The install command is
+	// package with no files for the target's OS). The package command is
 	// optional and stored as-is (NULL when empty).
 	$os = [
 		'linux'   => ['enabled' => isset($post['leselect']), 'cmd' => $post['lscript'] ?? null, 'files' => $post['lfiles'] ?? null],

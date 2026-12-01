@@ -256,6 +256,22 @@ create table if not exists PKGFILES (
   key IDX_PKGFILES_PKG (PKGID),
   key IDX_PKGFILES_FILE (FILEID)
 ) engine=InnoDB default charset=utf8mb4;
+create table if not exists PACKAGES (
+  ID int(20) not null auto_increment,
+  NAME tinytext not null,
+  DESCRIPTION tinytext not null,
+  DOWNLOADTIMEOUT tinytext not null default '2M',
+  COMPLETIONTIMEOUT tinytext not null default '5M',
+  MAC tinyint(1) not null default 0,
+  LIN tinyint(1) not null default 0,
+  WIN tinyint(1) not null default 0,
+  MSCRIPT tinytext default null,
+  LSCRIPT tinytext default null,
+  WSCRIPT tinytext default null,
+  AUTHOR int(20) not null,
+  CREATED datetime not null,
+  primary key (ID)
+) engine=InnoDB default charset=utf8mb4;
 SQL
 [ $? -eq 0 ] || { echo "SKIP - could not create the scratch databases"; exit 0; }
 
@@ -273,6 +289,8 @@ cp "$SCRATCH/file2.bin" "$CONTENT_ROOT/files/${SHA2:0:2}/${SHA2:2:2}/$SHA2"
 mysql --socket="$DBSOCK" -u root "$CONTENT_DB" <<SQL
 insert into FILES (SHA256,SIZE,NAME,VIA,STAGED) values ('$SHA1',$SIZE1,'file1','drop',now()),('$SHA2',$SIZE2,'file2','drop',now());
 insert into PKGFILES (PKGID,OS,FILEID,PATH) values ($PKGID,'Linux',1,'bin/file1'),($PKGID,'Linux',2,'lib/nested/file2');
+insert into PACKAGES (ID,NAME,DESCRIPTION,AUTHOR,CREATED,LIN,COMPLETIONTIMEOUT,LSCRIPT)
+  values ($PKGID,'seed-pkg','seed path test',1,now(),1,'2M','echo seed-pkgcmd-ran > pkgcmd-proof.txt');
 SQL
 [ $? -eq 0 ] || { echo "SKIP - could not seed the package files"; exit 0; }
 
@@ -447,6 +465,23 @@ for i in $(seq 1 60); do
 done
 check "file 1 installed at Packages/$PKGID/bin/file1" $([ "$GOT1" = "$SHA1" ]; echo $?) "got: ${GOT1:-missing}"
 check "file 2 installed at Packages/$PKGID/lib/nested/file2" $([ "$GOT2" = "$SHA2" ]; echo $?) "got: ${GOT2:-missing}"
+
+# The package command (PACKAGES.LSCRIPT) runs in the package directory after
+# the files land, and the per-action log is written to Actions/{aid}.log (the
+# grant's aid defaults to the deploy command's QID). The command runs after the
+# p2p_fetch_ok report, so poll for its side effect.
+PROOF="$HOME_TEST/Packages/$PKGID/pkgcmd-proof.txt"
+PROOF_OK=1
+for i in $(seq 1 60); do
+    [ -f "$PROOF" ] && { PROOF_OK=0; break; }
+    sleep 0.5
+done
+check "package command ran (pkgcmd-proof.txt created in the package dir)" "$PROOF_OK" "see $SCRATCH/client.log"
+check "package command output matches" $([ -f "$PROOF" ] && grep -q "seed-pkgcmd-ran" "$PROOF"; echo $?)
+ALOG="$HOME_TEST/Actions/$QID.log"
+check "per-action log written (Actions/$QID.log)" $([ -f "$ALOG" ]; echo $?) "see $SCRATCH/client.log"
+check "action log records the package command" $([ -f "$ALOG" ] && grep -q "echo seed-pkgcmd-ran" "$ALOG"; echo $?)
+check "action log records a clean exit code" $([ -f "$ALOG" ] && grep -q "Exit code: 0" "$ALOG"; echo $?)
 
 # The terminal report folded: the token is consumed, the holders are
 # upserted with SOURCE 'server'.

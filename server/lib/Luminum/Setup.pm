@@ -1347,7 +1347,7 @@ sub migrate_packages_download_timeout {
 
 # The console's Create New Package form (admin/packages.php) stores the
 # completion timeout (the "NNN"+"S"/"M" string, default "5M"), the content
-# set's category (NULL = none), and the per-OS install command lines (NULL
+# set's category (NULL = none), and the per-OS package command lines (NULL
 # for a disabled OS; the package files themselves live in PKGFILES). Add
 # the columns on existing installs; pre-existing packages keep the
 # defaults/NULLs - their values were never collected.

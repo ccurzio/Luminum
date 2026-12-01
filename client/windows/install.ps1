@@ -16,6 +16,7 @@
       <root>\modules\   Lumy module binaries
       <root>\Packages\
       <root>\Downloads\
+      <root>\Actions\   per-action logs (package command + output)
 
     Registry:
       HKLM\SOFTWARE\Luminum\LuminumClient\InstallRoot = <root>
@@ -83,7 +84,7 @@ if (-not (Test-Path $clientBin)) {
 }
 
 # --- install layout ----------------------------------------------------------
-foreach ($d in @("config", "logs", "modules", "Packages", "Downloads")) {
+foreach ($d in @("config", "logs", "modules", "Packages", "Downloads", "Actions")) {
 	$p = Join-Path $InstallRoot $d
 	if (-not (Test-Path $p)) { New-Item -Path $p -ItemType Directory -Force | Out-Null }
 }

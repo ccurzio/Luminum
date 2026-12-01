@@ -1,6 +1,6 @@
 [package]
 name = "luminum-client-linux"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 
 # The deliverable binary keeps its historical name regardless of the (unique,

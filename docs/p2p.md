@@ -247,7 +247,9 @@ validate a grant.
       { "uid": 114, "ip": "172.16.0.51", "port": 10464 },
       { "uid": 0,   "ip": "luminum.example.net", "port": 10704 }
     ],
-    "exp": 1735689900
+    "exp": 1735689900,
+    "pkgcmd": "/bin/sh ./apply.sh",
+    "pkgcmd_secs": 300
   },
   "sig": "base64..."
 }
@@ -272,6 +274,16 @@ validate a grant.
 - `aid` is the deploy command's action id, carried in the grant so the
   requester's `p2p_progress` reports can name the action without a second
   channel (the grant is the only thing the requester is handed).
+- `pkgcmd` is the package's per-OS package command line
+  (`PACKAGES.LSCRIPT`/`MSCRIPT`/`WSCRIPT`), and `pkgcmd_secs` is the package's
+  completion timeout in seconds (`COMPLETIONTIMEOUT`). Both are present only
+  when the package carries a package command for the grant's OS (a NULL
+  column omits both). After the files are installed the requester runs the
+  command line through the platform shell (`sh -c` on Linux/macOS, `cmd.exe /c`
+  on Windows) with the package's install directory (`Packages/{pkgid}/`) as the
+  working directory, bounded by `pkgcmd_secs`, and writes the command, its
+  output, and any errors to `Actions/{aid}.log` (the per-action log, §8.2).
+  The serving peer ignores both fields (it only serves the files).
 - **Piece-ready:** each `files[]` entry carries `size` + whole-file `sha256` in
   v1. The structure reserves a `pieces` member (piece size + per-piece SHA-256
   array) for a later minor version; per protocol §10 a v1 client ignores the
@@ -486,6 +498,13 @@ the used-token ring, and a log hook) and calls the crate's session handlers
 - Final: `Packages/{pkgid}/{path}` where `{path}` is the grant's relative path
   (server-assigned, sanitized — no `..`, no absolute paths; the client rejects
   anything else before writing).
+- Actions: `Actions/{aid}.log` — one log per deploy action, written after the
+  files are installed. It records the package command line, its stdout and
+  stderr, and the exit code (or a timeout / spawn error). The directory is
+  created by the installer alongside `Packages/` and `Downloads/` and on demand
+  by the client (a package with no package command still gets a log noting that
+  nothing was executed). The log is the endpoint's record for the operator; the
+  console does not read it.
 - The manifest is the single source of truth for "what can I serve"; a file on
   disk without a manifest row is not served.
 
@@ -602,7 +621,7 @@ service account).
 | c→s (bootstrap) | core | `register` | + `tls_csr` (base64 PEM) | Existing, extended (§4.1) |
 | s→c (bootstrap) | core | `register` | + `clientcert` (base64 PEM) | Existing, extended (§4.1) |
 | c→s (bootstrap) | core | `certrenew` | `fingerprint`, `tls_csr` (base64 PEM) | Re-issue client certificate for an existing fingerprint (UID unchanged); the server signs the presented CSR |
-| s→c | core | `p2pgrant` | `token`, `pkgid`, `os`, `aid`, `files[]`, `sources[]`, `exp` | The transfer grant (§5.1); server-signed, forwarded to the source verbatim |
+| s→c | core | `p2pgrant` | `token`, `pkgid`, `os`, `aid`, `files[]`, `sources[]`, `exp`, `pkgcmd?`, `pkgcmd_secs?` | The transfer grant (§5.1); server-signed, forwarded to the source verbatim. `pkgcmd`/`pkgcmd_secs` are present only when the package carries a package command for the OS |
 | c→s | core | `deploy` (resp) | — | Unchanged; the command's `ref` carries the grant |
 | c→s | core | `report` | `event: "p2p_fetch_ok"` / `"p2p_fetch_fail"`, `token`, `pkgid`, `srcuid`, `files[]` (ok) or `err` (fail) | Terminal transfer outcome; drives holder bookkeeping and re-routing. Published on the resp topic; when the client is not connected it queues and is flushed on the events topic, and the server folds both (§6.2) |
 | c→s | core | `report` | `event: "p2p_progress"`, `aid`, `fileid`, `state`, `received`, `total`, `srcuid` | Throttled in-transfer progress (QoS 0, §6.2); drives `P2PTRANSFERS` |

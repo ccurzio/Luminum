@@ -156,6 +156,28 @@ $out = `$cli -S $sock -u root -e "
       PRIMARY KEY (ID),
       UNIQUE KEY UQ_PKGHOLDERS (FILEID,UID)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    CREATE TABLE CONTENT.PACKAGES (
+      ID int(20) NOT NULL AUTO_INCREMENT,
+      NAME tinytext NOT NULL,
+      DESCRIPTION tinytext NOT NULL,
+      DOWNLOADTIMEOUT tinytext NOT NULL DEFAULT '2M',
+      COMPLETIONTIMEOUT tinytext NOT NULL DEFAULT '5M',
+      CSET int(20) DEFAULT NULL,
+      CATEGORY int(20) DEFAULT NULL,
+      SIZE tinytext DEFAULT NULL,
+      MAC tinyint(1) NOT NULL DEFAULT 0,
+      LIN tinyint(1) NOT NULL DEFAULT 0,
+      WIN tinyint(1) NOT NULL DEFAULT 0,
+      MSCRIPT tinytext DEFAULT NULL,
+      LSCRIPT tinytext DEFAULT NULL,
+      WSCRIPT tinytext DEFAULT NULL,
+      AUTHOR int(20) NOT NULL,
+      CREATED datetime NOT NULL,
+      MODIFIED datetime DEFAULT NULL,
+      EDITOR int(20) DEFAULT NULL,
+      REVISIONS int(20) DEFAULT NULL,
+      PRIMARY KEY (ID)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
     CREATE TABLE CLIENTS.P2PTOKENS (
       TOKEN char(36) NOT NULL,
       PKGID int(20) NOT NULL,
@@ -231,6 +253,8 @@ $out = `$cli -S $sock -u root -e "
       (7, 'Linux', 1, 'bin/tool'),
       (7, 'Linux', 2, 'lib/lib.so'),
       (7, 'Windows', 3, 'win.exe');
+    INSERT INTO CONTENT.PACKAGES (ID,NAME,DESCRIPTION,AUTHOR,CREATED,LIN,WIN,COMPLETIONTIMEOUT,LSCRIPT,WSCRIPT)
+      VALUES (7, 'testpkg', 'test', 1, now(), 1, 1, '2M', '/bin/sh ./apply.sh', 'cmd.exe .\\apply.bat');
 " 2>&1`;
 check("package files seeded", $? == 0, $out);
 skip_all("could not seed package files: $out") unless $? == 0;
@@ -296,6 +320,10 @@ check("grant data: the Linux file list in PKGFILES order",
     && $d->{files}[1]{fileid} == 2 && $d->{files}[1]{path} eq "lib/lib.so"
     && $d->{files}[1]{size} == 222 && $d->{files}[1]{sha256} eq "bb" x 32,
     ref($d->{files}) eq "ARRAY" ? "n=" . scalar(@{$d->{files}}) : "no files");
+check("grant data: the Linux package command and completion timeout",
+    defined $d->{pkgcmd} && $d->{pkgcmd} eq "/bin/sh ./apply.sh"
+    && defined $d->{pkgcmd_secs} && $d->{pkgcmd_secs} == 120,
+    defined $d ? "pkgcmd=" . ($d->{pkgcmd} // "?") . " secs=" . ($d->{pkgcmd_secs} // "?") : "no data");
 my $row = $dbh->selectrow_hashref("select * from P2PTOKENS where TOKEN = ?", undef, $token);
 check("P2PTOKENS row recorded",
     defined $row && $row->{PKGID} == 7 && $row->{REQUID} == 42 && !defined $row->{USED}

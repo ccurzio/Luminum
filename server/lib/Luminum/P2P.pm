@@ -111,6 +111,27 @@ sub mint_grant {
 	}
 	return (0, "no files attached to package $pkgid for OS $os") unless @files;
 
+	# The per-OS package command line (PACKAGES.LSCRIPT/MSCRIPT/WSCRIPT) and
+	# the completion timeout (COMPLETIONTIMEOUT, the "NNN"+"S"/"M" form): the
+	# grant carries both so the requester runs the package command in the
+	# package's install directory after the files land, bounded by the
+	# completion timeout (docs/p2p.md 5.1). A package with no package command
+	# for the OS (NULL) carries neither - the files are installed but nothing
+	# is executed. The column name is a fixed lookup (never user input), so it
+	# is safe to interpolate.
+	my %script_cols = (linux => "LSCRIPT", macos => "MSCRIPT", windows => "WSCRIPT");
+	my $pkgcmd;
+	my $pkgcmd_secs;
+	if (my $col = $script_cols{lc $os}) {
+		my @prow = $a{contentdbh}->selectrow_array(
+			"select $col, COMPLETIONTIMEOUT from PACKAGES where ID = ?", undef, $pkgid);
+		$pkgcmd = (defined $prow[0] && length $prow[0]) ? $prow[0] : undef;
+		if (defined $pkgcmd) {
+			$pkgcmd_secs = timeout_secs($prow[1]);
+			$pkgcmd_secs = 300 unless defined $pkgcmd_secs && $pkgcmd_secs > 0;
+		}
+	}
+
 	my $ts = time();
 	# The grant lifetime is the floor (GRANT_SECS) or the package's download
 	# timeout, whichever is longer (docs/p2p.md 13).
@@ -126,17 +147,20 @@ sub mint_grant {
 		: [ { uid => 0, ip => $a{server_ip} // "", port => IPORT } ];
 	my $npeers = scalar grep { 0 + $_->{uid} != 0 } @$sources;
 
+	my %gdata = (
+		token => $token,
+		pkgid => 0 + $pkgid,
+		os => $os,
+		aid => $a{aid},
+		files => \@files,
+		sources => $sources,
+		exp => $exp,
+	);
+	$gdata{pkgcmd} = $pkgcmd if defined $pkgcmd;
+	$gdata{pkgcmd_secs} = $pkgcmd_secs if defined $pkgcmd_secs;
 	my $env = Luminum::Protocol::new_envelope(
 		src => "server", uid => $uid, lumy => "core", action => "p2pgrant", status => "OK",
-		data => {
-			token => $token,
-			pkgid => 0 + $pkgid,
-			os => $os,
-			aid => $a{aid},
-			files => \@files,
-			sources => $sources,
-			exp => $exp,
-		},
+		data => \%gdata,
 	);
 	Luminum::Protocol::sign_envelope($env, $a{seed});
 
@@ -150,7 +174,8 @@ sub mint_grant {
 		undef, $token, $pkgid, $uid, $a{aid} // "", JSON::PP->new->canonical->encode($sources), $exp
 	)
 		or return (0, "P2PTOKENS insert failed: " . $a{dbh}->errstr);
-	$log->("p2p: minted grant $token for UID $uid (package $pkgid, " . scalar(@files) . " file(s), $npeers peer source(s)" . ($npeers ? "" : ", seed path") . ")");
+	$log->("p2p: minted grant $token for UID $uid (package $pkgid, " . scalar(@files) . " file(s), $npeers peer source(s)"
+		. ($npeers ? "" : ", seed path") . (defined $pkgcmd ? ", package command" : "") . ")");
 	return (1, $env, $token);
 }
 

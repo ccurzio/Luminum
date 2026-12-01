@@ -60,7 +60,7 @@ use ed25519_dalek::SigningKey;
 use luminum_core::{Envelope, new_envelope, uuid4, is_uuid4, frame_read, frame_write, spki_der, spki_to_raw, fingerprint, sign_envelope, verify_envelope};
 use std::sync::{LazyLock, Mutex};
 
-const VER: &str = "0.2.5";
+const VER: &str = "0.2.6";
 const IPORT: u16 = 10704;
 // The P2P peer listener (docs/p2p.md 2): client<->client file transfer under a
 // server-signed grant. Bound at startup like IPORT; mutual TLS.

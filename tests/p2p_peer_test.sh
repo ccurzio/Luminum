@@ -629,7 +629,8 @@ MINT_OUT=$(PERL5LIB="$PERL_LIBS" perl -e '
     my $grant = Luminum::Protocol::new_envelope(
         src => "server", uid => $uid, lumy => "core", action => "p2pgrant", status => "OK",
         data => { token => $token, pkgid => 0 + $pkgid, os => "Linux", aid => $aid,
-                  files => $files, sources => $sources, exp => time() + 300 },
+                  files => $files, sources => $sources, exp => time() + 300,
+                  pkgcmd => "echo peer-pkgcmd-ran > pkgcmd-proof.txt", pkgcmd_secs => 120 },
     );
     Luminum::Protocol::sign_envelope($grant, $seed);
     my $cmd = Luminum::Protocol::new_envelope(
@@ -667,6 +668,20 @@ for i in $(seq 1 60); do
 done
 check "fetcher: file 1 installed at Packages/$PKGID/bin/file1" $([ "$BGOT1" = "$SHA1" ]; echo $?) "got: ${BGOT1:-missing}"
 check "fetcher: file 2 installed at Packages/$PKGID/lib/nested/file2" $([ "$BGOT2" = "$SHA2" ]; echo $?) "got: ${BGOT2:-missing}"
+
+# The package command (the grant's pkgcmd field) runs in the package
+# directory after the files land, and the per-action log is written to
+# Actions/{aid}.log (the grant's aid is "peer-fetch"). The command runs after
+# the p2p_fetch_ok report, so poll for its side effect.
+BPROOF="$HOME_B/Packages/$PKGID/pkgcmd-proof.txt"
+BPROOF_OK=1
+for i in $(seq 1 60); do
+    [ -f "$BPROOF" ] && { BPROOF_OK=0; break; }
+    sleep 0.5
+done
+check "fetcher: package command ran (pkgcmd-proof.txt created)" "$BPROOF_OK" "see $SCRATCH"
+check "fetcher: per-action log written (Actions/peer-fetch.log)" $([ -f "$HOME_B/Actions/peer-fetch.log" ]; echo $?) "see $SCRATCH"
+check "fetcher: action log records the package command" $([ -f "$HOME_B/Actions/peer-fetch.log" ] && grep -q "echo peer-pkgcmd-ran" "$HOME_B/Actions/peer-fetch.log"; echo $?)
 
 # The source completed the session.
 check "fetcher: the source logged the completed session" "$(grep -q '^OK served=2' "$SCRATCH/source.log"; echo $?)" "out: $(cat "$SCRATCH/source.log" 2>/dev/null)"

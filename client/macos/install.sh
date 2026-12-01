@@ -23,6 +23,7 @@
 #   <root>/modules/<lumy>/         Lumy module binaries
 #   <root>/Packages/
 #   <root>/Downloads/
+#   <root>/Actions/                per-action logs (package command + output)
 #
 # A com.luminum.client launchd daemon is installed in
 # /Library/LaunchDaemons (fresh/upgrade only); the bin/ scripts remain as a
@@ -152,7 +153,7 @@ else
 
 	# --- install layout -------------------------------------------------------------
 	mkdir -p "$ROOT/bin" "$ROOT/config" "$ROOT/logs" "$ROOT/run" "$ROOT/modules" \
-		"$ROOT/Packages" "$ROOT/Downloads" || \
+		"$ROOT/Packages" "$ROOT/Downloads" "$ROOT/Actions" || \
 		fail "cannot create directories under $ROOT"
 	install -m 0755 "$CLIENT_BIN" "$ROOT/LuminumClient" || fail "cannot install client binary"
 	# A distributed binary may carry a Gatekeeper quarantine attribute; a

@@ -51,7 +51,7 @@ use base64ct::Encoding;
 use ed25519_dalek::SigningKey;
 use luminum_core::{Envelope, new_envelope, uuid4, is_uuid4, frame_read, frame_write, spki_der, spki_to_raw, fingerprint, sign_envelope, verify_envelope};
 
-const VER: &str = "0.2.5";
+const VER: &str = "0.2.6";
 const IPORT: u16 = 10704;
 const PPORT: u16 = 10464;
 const DPORT: u16 = 10465;
