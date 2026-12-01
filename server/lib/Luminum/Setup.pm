@@ -338,6 +338,9 @@ sub run {
 	unless (migrate_packages_download_timeout($dbh, $log)) {
 		return $fail->("CONTENT.PACKAGES migration failed");
 		}
+	unless (migrate_packages($dbh, $log)) {
+		return $fail->("CONTENT.PACKAGES migration failed");
+		}
 	unless (migrate_commands($dbh, $log)) {
 		return $fail->("CLIENTS.COMMANDS migration failed");
 		}
@@ -1345,6 +1348,35 @@ sub migrate_packages_download_timeout {
 	my $rc = eval { $dbh->do("alter table CONTENT.PACKAGES add DOWNLOADTIMEOUT tinytext NOT NULL DEFAULT '2M'"); 1 };
 	unless ($rc) { $log->("  CONTENT.PACKAGES migration failed for DOWNLOADTIMEOUT: $@"); return 0; }
 	$log->("  CONTENT.PACKAGES: added missing column DOWNLOADTIMEOUT");
+	return 1;
+	}
+
+# The console's Create New Package form (admin/packages.php) stores the
+# completion timeout (the "NNN"+"S"/"M" string, default "5M"), the content
+# set's category (NULL = none), and the per-OS install command lines (NULL
+# for a disabled OS; the package files themselves live in PKGFILES). Add
+# the columns on existing installs; pre-existing packages keep the
+# defaults/NULLs - their values were never collected.
+#
+sub migrate_packages {
+	my ($dbh, $log) = @_;
+	my %defs = (
+		COMPLETIONTIMEOUT => "COMPLETIONTIMEOUT tinytext NOT NULL DEFAULT '5M' after DOWNLOADTIMEOUT",
+		CATEGORY          => "CATEGORY int(20) DEFAULT NULL after CSET",
+		MSCRIPT           => "MSCRIPT tinytext DEFAULT NULL after WIN",
+		LSCRIPT           => "LSCRIPT tinytext DEFAULT NULL after MSCRIPT",
+		WSCRIPT           => "WSCRIPT tinytext DEFAULT NULL after LSCRIPT",
+		);
+	my %have = map { $_->[0] => 1 }
+		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CONTENT' and TABLE_NAME = 'PACKAGES'}) || [] };
+	# Explicit order: the "after" anchors (MSCRIPT, LSCRIPT) must exist
+	# before the column that references them is added.
+	for my $col (qw(CATEGORY COMPLETIONTIMEOUT MSCRIPT LSCRIPT WSCRIPT)) {
+		next if $have{$col};
+		my $rc = eval { $dbh->do("alter table CONTENT.PACKAGES add " . $defs{$col}); 1 };
+		unless ($rc) { $log->("  CONTENT.PACKAGES migration failed for $col: $@"); return 0; }
+		$log->("  CONTENT.PACKAGES: added missing column $col");
+	}
 	return 1;
 	}
 

@@ -300,6 +300,42 @@ check("BATCH/USERID migration: USERID present and nullable",
         && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'COMMANDS' and COLUMN_NAME = 'USERID'") eq "YES",
     "type=[" . column_type("CLIENTS", "COMMANDS", "USERID") . "]");
 
+# 7. PACKAGES predates the create-form columns (a pre-create-form install)
+#    -> the migrate_packages column sweep re-adds them. Simulate by
+#    dropping the columns the fresh install just created, then re-running
+#    the installer.
+#
+$out = `$cli -S $sock -u root -ptestrootpw -e "ALTER TABLE CONTENT.PACKAGES DROP COLUMN COMPLETIONTIMEOUT, DROP COLUMN CATEGORY, DROP COLUMN MSCRIPT, DROP COLUMN LSCRIPT, DROP COLUMN WSCRIPT" 2>&1`;
+check("PACKAGES create-form columns dropped to simulate a pre-create-form install", $? == 0, $out);
+skip_all("could not drop PACKAGES create-form columns: $out") unless $? == 0;
+
+($rc, $o) = run_setup("$tmp/root7", "lumpp7");
+check("create-form migration: install succeeds", $rc == 0, $o);
+check("create-form migration: COMPLETIONTIMEOUT added is logged",
+    $o =~ /CONTENT\.PACKAGES: added missing column COMPLETIONTIMEOUT/, $o);
+check("create-form migration: CATEGORY added is logged",
+    $o =~ /CONTENT\.PACKAGES: added missing column CATEGORY/, $o);
+check("create-form migration: MSCRIPT added is logged",
+    $o =~ /CONTENT\.PACKAGES: added missing column MSCRIPT/, $o);
+check("create-form migration: LSCRIPT added is logged",
+    $o =~ /CONTENT\.PACKAGES: added missing column LSCRIPT/, $o);
+check("create-form migration: WSCRIPT added is logged",
+    $o =~ /CONTENT\.PACKAGES: added missing column WSCRIPT/, $o);
+check("create-form migration: COMPLETIONTIMEOUT present with default",
+    column_type("CONTENT", "PACKAGES", "COMPLETIONTIMEOUT") eq "tinytext"
+        && q1("select COLUMN_DEFAULT from information_schema.COLUMNS where TABLE_SCHEMA = 'CONTENT' and TABLE_NAME = 'PACKAGES' and COLUMN_NAME = 'COMPLETIONTIMEOUT'") eq "'5M'",
+    "type=[" . column_type("CONTENT", "PACKAGES", "COMPLETIONTIMEOUT") . "]");
+check("create-form migration: CATEGORY present and nullable",
+    column_type("CONTENT", "PACKAGES", "CATEGORY") eq "int(20)"
+        && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CONTENT' and TABLE_NAME = 'PACKAGES' and COLUMN_NAME = 'CATEGORY'") eq "YES",
+    "type=[" . column_type("CONTENT", "PACKAGES", "CATEGORY") . "]");
+for my $col (qw(MSCRIPT LSCRIPT WSCRIPT)) {
+    check("create-form migration: $col present and nullable",
+        column_type("CONTENT", "PACKAGES", $col) eq "tinytext"
+            && q1("select IS_NULLABLE from information_schema.COLUMNS where TABLE_SCHEMA = 'CONTENT' and TABLE_NAME = 'PACKAGES' and COLUMN_NAME = '$col'") eq "YES",
+        "type=[" . column_type("CONTENT", "PACKAGES", $col) . "]");
+}
+
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";
 if ($FAILURES) {

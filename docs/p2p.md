@@ -71,8 +71,13 @@ broker runs a **discovery scan** every 60 s over the enabled vectors: a file is
 accepted only when its mtime is ≥ 10 s old (an in-flight NFS/SMB copy keeps a
 fresh mtime and is picked up on a later tick), then it is hashed (streaming
 SHA-256), deduped against `CONTENT.FILES`, registered, and moved into the
-content-addressed store. HTTP uploads land in the same staging directory and go
-through the same scan, so there is exactly one ingestion code path.
+content-addressed store. NFS/SMB drops go through that scan; HTTP uploads are
+registered **immediately by the upload API's finish action** (the same
+hash/dedupe/move steps, in PHP) so the console's create-package form can attach
+the file without waiting for a scan tick. The scan still covers the http
+staging directory as a safety net for a finish whose registration step failed
+(the DONE row lets it resolve the original name), and a re-upload of the same
+content dedupes onto the existing `FILES` row.
 
 **Cataloged, not authorized.** A file in the repository is inert: it becomes
 distributable only when an administrator attaches it to a package (console, later
@@ -123,7 +128,7 @@ but the connection is only useful if the initiator presents a valid transfer gra
 | Bootstrap channel (10465), registration | Implemented |
 | Client inbound data listener (10704) | Bound on client; handler is a TODO; server side not implemented |
 | `deploy` command | Queued by broker; client answers `NOT_IMPLEMENTED` |
-| Package storage / upload | Not implemented — `CONTENT.PACKAGES` table exists, console page is a UI stub, no file store, no per-file hash table |
+| Package storage / upload | Implemented (Phase 0) — content-addressed file store + `FILES`/`UPLOADS`/`PKGFILES` catalog, chunked HTTP upload API, and the console's Create New Package form (files attached per OS, package + attachments stored) |
 | Client content directories | `Packages/` and `Downloads/` exist in the install layout (all platforms) |
 | Luminum CA | Exists in generate mode (`luminum-ca.crt`/`.key`); import mode falls back to the self-signed server certificate as its own trust anchor |
 | Client TLS identity | **Does not exist** — clients authenticate to the server one-way only. This design adds it (§4) |
@@ -633,7 +638,7 @@ New client config DB values: none (certificates are files: `config/client.crt`,
 
 | Phase | Scope | Depends on |
 |---|---|---|
-| **0. File repository** | Content-addressed store + `FILES`/`UPLOADS`/`PKGFILES` schema; per-vector staging dirs; broker discovery scan (60 s, mtime-stability rule, streaming SHA-256, dedupe); chunked HTTP upload API (server side — the JS driving it comes with the UI); `REPOHTTP`/`REPONFS`/`REPOSMB` config keys; nginx `client_max_body_size` + php-fpm `post_max_size` raised for chunk bodies. NFS/SMB *export* config generation is deferred until the distro packages (`nfs-kernel-server`, `samba`) can be verified per target distro (unverified in the dev container) | — |
+| **0. File repository** | Content-addressed store + `FILES`/`UPLOADS`/`PKGFILES` schema; per-vector staging dirs; broker discovery scan (60 s, mtime-stability rule, streaming SHA-256, dedupe) for NFS/SMB drops plus an http safety net; chunked HTTP upload API with the console's create-package JS driving it (4 MiB raw chunk POSTs; finish registers the file immediately and returns the catalog id the form attaches per OS); `REPOHTTP`/`REPONFS`/`REPOSMB` config keys; nginx `client_max_body_size` + php-fpm `post_max_size` raised for chunk bodies. NFS/SMB *export* config generation is deferred until the distro packages (`nfs-kernel-server`, `samba`) can be verified per target distro (unverified in the dev container) | — |
 | **1. Schema + config** | `PKGHOLDERS`, `P2PTOKENS`, `P2PTRANSFERS`, `STATUS.P2P`, `P2PENABLED`; protocol.md v1.1 section | 0 |
 | **2. Client certificates** | Broker: CSR signing at registration + `certrenew`; client: keypair/CSR generation, `clientcert` storage, `certrenew` on upgrade | 1 |
 | **3. Seed path (10704)** | Implement the existing TODO: client inbound data handler + broker push, using the grant form with a server-only `sources` list (`uid = 0`). This makes `deploy` work end-to-end before any peer is involved | 1 |

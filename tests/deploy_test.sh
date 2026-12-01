@@ -668,6 +668,160 @@ check "console: no success message on the list" \
 # font-size rule applies (the :has()-only rule was dropped by some browsers).
 check "console: sensor data row is marked luminum-row" \
     $(grep -qF '<tr class="luminum-row">' "$RUN/sensors.html" 2>/dev/null; echo $?)
+
+# --- package create form (admin/packages.php POST handler) + repo upload ----
+# The create form posts directly to /admin/packages.php. Its files are first
+# uploaded to the file repository through the chunked upload API
+# (init/chunk/finish); finish registers the file in CONTENT.FILES
+# immediately (hash, dedupe, move into the content-addressed store) and
+# returns the catalog id the form attaches per OS.
+code=$(curl -k -s -o "$RUN/package-new.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages&action=new")
+check "console: package create form renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: the package form carries the CSRF token field" \
+    $(grep -q "name=\"csrf\" value=\"$CSRF\"" "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the Add File buttons drive the shared file picker" \
+    $(grep -q 'id="pkgfileinput" type="file"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "onclick=\"pkgFileAdd('Linux')\"" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "onclick=\"pkgFileAdd('Mac')\"" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "onclick=\"pkgFileAdd('Windows')\"" "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the upload JS posts raw 4 MiB chunks to the upload API" \
+    $(grep -qF "var CHUNK = 4 * 1024 * 1024" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "action=chunk&id=" "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the per-OS file lists post as repeated hidden inputs" \
+    $(grep -qF "hidden: 'lfiles[]'" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "hidden: 'mfiles[]'" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "hidden: 'wfiles[]'" "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the selected-file panel shows the SHA-256 hash" \
+    $(grep -qF 'SHA-256 Hash:' "$RUN/package-new.html" 2>/dev/null \
+        && ! grep -qF 'MD5 Hash:' "$RUN/package-new.html" 2>/dev/null; echo $?)
+
+head -c 65537 /dev/urandom > "$RUN/pkgfile.bin"
+UPINIT=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d '{"name":"pkgfile.bin","size":65537}' "https://127.0.0.1:$WPORT/api/upload.php?action=init")
+UPID=$(echo "$UPINIT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+check "upload: init returns a session id" $([ -n "$UPID" ]; echo $?) "got: $UPINIT"
+curl -k -s -b "$RUN/cookies" -H "Content-Type: application/octet-stream" -H "X-CSRF-Token: $CSRF" \
+    --data-binary @"$RUN/pkgfile.bin" "https://127.0.0.1:$WPORT/api/upload.php?action=chunk&id=$UPID" > "$RUN/upchunk.json"
+check "upload: the chunk accepted all bytes" \
+    $(grep -q '"received":65537' "$RUN/upchunk.json" 2>/dev/null; echo $?) "got: $(cat "$RUN/upchunk.json" 2>/dev/null)"
+UPFIN=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d "{\"id\":\"$UPID\"}" "https://127.0.0.1:$WPORT/api/upload.php?action=finish")
+UPFILEID=$(echo "$UPFIN" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("fileid",""))')
+UPSHA=$(echo "$UPFIN" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha256",""))')
+check "upload: finish registers the file and returns the catalog id" \
+    $([ -n "$UPFILEID" ] && [ -n "$UPSHA" ]; echo $?) "got: $UPFIN"
+check "upload: the catalog row matches the uploaded file" \
+    $([ "$(dbq "select concat(SHA256,'|',SIZE,'|',NAME,'|',VIA) from CONTENT.FILES where ID='$UPFILEID';")" = "$UPSHA|65537|pkgfile.bin|http" ]; echo $?)
+check "upload: the blob lives in the content-addressed store" \
+    $([ -f "$ROOT/content/files/${UPSHA:0:2}/${UPSHA:2:2}/$UPSHA" ]; echo $?)
+# Re-uploading identical content dedupes onto the existing catalog row.
+UPINIT2=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d '{"name":"pkgfile-copy.bin","size":65537}' "https://127.0.0.1:$WPORT/api/upload.php?action=init")
+UPID2=$(echo "$UPINIT2" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+curl -k -s -b "$RUN/cookies" -H "Content-Type: application/octet-stream" -H "X-CSRF-Token: $CSRF" \
+    --data-binary @"$RUN/pkgfile.bin" "https://127.0.0.1:$WPORT/api/upload.php?action=chunk&id=$UPID2" > /dev/null
+UPFIN2=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    -d "{\"id\":\"$UPID2\"}" "https://127.0.0.1:$WPORT/api/upload.php?action=finish")
+UPFILEID2=$(echo "$UPFIN2" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("fileid",""))')
+check "upload: identical content dedupes to the same catalog id" \
+    $([ "$UPFILEID2" = "$UPFILEID" ] && [ "$(dbq "select count(*) from CONTENT.FILES;")" = "1" ]; echo $?) \
+    "first: $UPFILEID, second: $UPFILEID2"
+
+# A POST without the CSRF token is a forged cross-site submission: it is
+# rejected (err=csrf back to the form) and inserts nothing.
+code=$(curl -k -s -D "$RUN/pkg-notoken.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "pkgname=Deploy CSRF Package" \
+    --data-urlencode "pkgdesc=Tokenless package created by the deploy test" \
+    --data-urlencode "timeout=2" \
+    --data-urlencode "tint=min" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=/bin/sh ./" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: tokenless package POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "console: the tokenless POST points back to the form with err=csrf" \
+    $(grep -qi "Location:.*action=new&err=csrf" "$RUN/pkg-notoken.hdr" 2>/dev/null; echo $?)
+check "the tokenless POST inserted nothing" \
+    $([ "$(dbq "select count(*) from CONTENT.PACKAGES where NAME='Deploy CSRF Package';")" = "0" ]; echo $?)
+
+code=$(curl -k -s -D "$RUN/pkg-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "pkgname=Deploy Test Package" \
+    --data-urlencode "pkgdesc=End-to-end package created by the deploy test" \
+    --data-urlencode "timeout=2" \
+    --data-urlencode "tint=min" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=/bin/sh ./" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: valid package POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "console: POST redirected to the plain list" \
+    $(grep -qi "Location:.*view=packages" "$RUN/pkg-post.hdr" 2>/dev/null \
+        && ! grep -qi "err=" "$RUN/pkg-post.hdr" 2>/dev/null; echo $?)
+prow=$(dbq "select concat(NAME,'|',DOWNLOADTIMEOUT,'|',COMPLETIONTIMEOUT,'|',CSET,'|',SIZE,'|',MAC,'|',LIN,'|',WIN,'|',ifnull(MSCRIPT,'NULL'),'|',LSCRIPT,'|',ifnull(WSCRIPT,'NULL'),'|',AUTHOR) from CONTENT.PACKAGES where NAME='Deploy Test Package';")
+check "package row stored with the posted fields" \
+    $([ "$prow" = "Deploy Test Package|2M|5M|$CSET_ID|65537|0|1|0|NULL|/bin/sh ./|NULL|$AUTHOR_ID" ]; echo $?) \
+    "got: $prow"
+check "package file attached as a PKGFILES row with the catalog name as path" \
+    $([ "$(dbq "select concat(OS,'|',FILEID,'|',PATH) from CONTENT.PKGFILES where PKGID=(select ID from CONTENT.PACKAGES where NAME='Deploy Test Package');")" = "Linux|$UPFILEID|pkgfile.bin" ]; echo $?)
+
+# An enabled OS without files is rejected (the deploy API can never deploy a
+# fileless package), and a duplicate name is rejected.
+code=$(curl -k -s -D "$RUN/pkg-nofiles.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "pkgname=Deploy No Files Package" \
+    --data-urlencode "pkgdesc=Package with an enabled OS but no files" \
+    --data-urlencode "timeout=2" \
+    --data-urlencode "tint=min" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: enabled OS without files redirects to the form (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "the rejection points back to the form with err=os" \
+    $(grep -qi "Location:.*action=new&err=os" "$RUN/pkg-nofiles.hdr" 2>/dev/null; echo $?)
+check "the rejected package inserted nothing" \
+    $([ "$(dbq "select count(*) from CONTENT.PACKAGES where NAME='Deploy No Files Package';")" = "0" ]; echo $?)
+code=$(curl -k -s -D "$RUN/pkg-dup.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "pkgname=Deploy Test Package" \
+    --data-urlencode "pkgdesc=Duplicate name package" \
+    --data-urlencode "timeout=2" \
+    --data-urlencode "tint=min" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=/bin/sh ./" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "the duplicate-name rejection points back to the form with err=dupname" \
+    $(grep -qi "Location:.*action=new&err=dupname" "$RUN/pkg-dup.hdr" 2>/dev/null; echo $?)
+
+code=$(curl -k -s -o "$RUN/packages.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages")
+check "console: package list renders after save (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: created package appears in the list" \
+    $(grep -q "Deploy Test Package" "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: the list row shows the OS icons from the package's files" \
+    $(grep -qF 'images/linux.png' "$RUN/packages.html" 2>/dev/null \
+        && ! grep -qF 'images/macos.png' "$RUN/packages.html" 2>/dev/null \
+        && ! grep -qF 'images/windows.png' "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: the list row shows the package size" \
+    $(grep -qF '64 KB' "$RUN/packages.html" 2>/dev/null; echo $?)
+
 # The list header mirrors the Client Status table: displayed of total items,
 # with an empty selection span that allCheck() fills with "(N Selected)".
 check "console: sensor list top row is displayed of total items with an empty selection span" \
@@ -682,8 +836,8 @@ check "console: sensor list displayed count tracks the text filter" \
 
 # The Packages list header carries the same displayed-of-total + selection
 # counters as the Sensors and Client Status tables. The row-wiring check
-# needs at least one rendered row, and the console has no package create
-# handler yet, so seed a package directly in the database.
+# needs a rendered row with no files (the create-form package above carries
+# one), so seed a fileless package directly in the database.
 dbq "insert into CONTENT.PACKAGES (NAME,DESCRIPTION,CSET,AUTHOR,CREATED) values ('Deploy Pkg Wiring','Package for the row-wiring checks',$CSET_ID,$AUTHOR_ID,now());"
 code=$(curl -k -s -o "$RUN/packages.html" -w '%{http_code}' -b "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/index.php?view=packages")

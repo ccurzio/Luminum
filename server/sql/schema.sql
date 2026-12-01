@@ -71,16 +71,26 @@ CREATE TABLE IF NOT EXISTS `CATEGORIES` (
 -- Table structure for table `PACKAGES`
 --
 
+-- The create form's fields: DOWNLOADTIMEOUT/COMPLETIONTIMEOUT are the
+-- "NNN"+"S"/"M" timeout strings (the sensor TIMEOUT form), CATEGORY is the
+-- CATEGORIES row inside CSET (NULL = none), and LSCRIPT/MSCRIPT/WSCRIPT
+-- are the per-OS install command lines (NULL for a disabled OS; the files
+-- themselves live in PKGFILES, not here).
 CREATE TABLE IF NOT EXISTS `PACKAGES` (
   `ID` int(20) NOT NULL AUTO_INCREMENT,
   `NAME` tinytext NOT NULL,
   `DESCRIPTION` tinytext NOT NULL,
   `DOWNLOADTIMEOUT` tinytext NOT NULL DEFAULT '2M',
+  `COMPLETIONTIMEOUT` tinytext NOT NULL DEFAULT '5M',
   `CSET` int(20) DEFAULT NULL,
+  `CATEGORY` int(20) DEFAULT NULL,
   `SIZE` tinytext DEFAULT NULL,
   `MAC` tinyint(1) NOT NULL DEFAULT 0,
   `LIN` tinyint(1) NOT NULL DEFAULT 0,
   `WIN` tinyint(1) NOT NULL DEFAULT 0,
+  `MSCRIPT` tinytext DEFAULT NULL,
+  `LSCRIPT` tinytext DEFAULT NULL,
+  `WSCRIPT` tinytext DEFAULT NULL,
   `AUTHOR` int(20) NOT NULL,
   `CREATED` datetime NOT NULL,
   `MODIFIED` datetime DEFAULT NULL,

@@ -19,11 +19,16 @@
 //
 //   finish  JSON { "id": "{uuid}" }
 //           Requires RECEIVED == SIZE, renames the temp file into the
-//           staging directory as {id}-{name}, and marks the session
-//           DONE. The broker's discovery scan (60 s) then hashes,
-//           dedupes, and registers the file in CONTENT.FILES exactly
-//           like an NFS/SMB drop - one ingestion code path for all
-//           vectors.
+//           staging directory as {id}-{name}, marks the session DONE,
+//           and registers the file in CONTENT.FILES immediately (hash,
+//           dedupe, move into the content-addressed store) so the
+//           console can attach it to a package without waiting for the
+//           broker's discovery scan. The response carries the catalog
+//           id (fileid) and the file's SHA-256. If registration fails
+//           the staged file is left in place: the discovery scan picks
+//           it up on a later tick (the DONE row lets the scan resolve
+//           the original name), and a re-upload dedupes onto the same
+//           FILES row.
 //
 // Role gate: ROLE <= 2 (the same gate as package creation in
 // admin/packages.php). The REPOHTTP vector must be Enabled in
@@ -185,7 +190,48 @@ if ($action === 'finish') {
 		json_error('Unable to stage the completed upload', 500);
 	}
 	api_query($db, "update UPLOADS set DONE = now() where ID = '$id'", 'CONTENT');
-	json_out(['ok' => true, 'finished' => true]);
+
+	// Register the file now (the console attaches it to a package from
+	// this response; waiting for the discovery scan's 60 s tick would
+	// stall the create form). This mirrors Luminum::Repo::register:
+	// streaming SHA-256, dedupe against CONTENT.FILES, move into the
+	// content-addressed store. A failure leaves the staged file for the
+	// scan's safety net (DONE is set, so the scan resolves the name).
+	$sha = hash_file('sha256', $final);
+	if ($sha === false) {
+		json_error('Unable to hash the uploaded file', 500);
+	}
+	$result = api_query($db, "select ID from FILES where SHA256 = '$sha'", 'CONTENT');
+	$drow = mysqli_fetch_assoc($result);
+	if ($drow !== null) {
+		// Identical content already in the repository: drop this copy and
+		// reuse the existing catalog row.
+		unlink($final);
+		$fileid = (int)$drow['ID'];
+	} else {
+		$dest = "$contentRoot/files/" . substr($sha, 0, 2) . "/" . substr($sha, 2, 2) . "/$sha";
+		if (!is_dir(dirname($dest)) && !mkdir(dirname($dest), 0750, true)) {
+			json_error('Unable to create the repository store directory', 500);
+		}
+		if (file_exists($dest) || !rename($final, $dest)) {
+			// rename(2) fails across devices; the repository and staging
+			// share one filesystem in practice, but fall back to
+			// copy+unlink so a split layout cannot wedge ingestion.
+			if (!copy($final, $dest) || !unlink($final)) {
+				json_error('Unable to move the file into the repository store', 500);
+			}
+		}
+		chmod($dest, 0640);
+		$fname = mysqli_real_escape_string($db, $up['NAME']);
+		api_query($db, "insert into FILES (SHA256,SIZE,NAME,VIA,STAGED) values ('$sha'," . (int)$up['SIZE'] . ",'$fname','http',now())", 'CONTENT');
+		$result = api_query($db, "select ID from FILES where SHA256 = '$sha'", 'CONTENT');
+		$row = mysqli_fetch_assoc($result);
+		if ($row === null) {
+			json_error('File catalog row missing after insert', 500);
+		}
+		$fileid = (int)$row['ID'];
+	}
+	json_out(['ok' => true, 'finished' => true, 'fileid' => $fileid, 'sha256' => $sha, 'size' => (int)$up['SIZE']]);
 }
 
 json_error('Unknown action', 400);
