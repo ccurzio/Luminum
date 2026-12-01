@@ -685,6 +685,20 @@ check "console: the Add File buttons drive the shared file picker" \
         && grep -qF "onclick=\"pkgFileAdd('Linux')\"" "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "onclick=\"pkgFileAdd('Mac')\"" "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "onclick=\"pkgFileAdd('Windows')\"" "$RUN/package-new.html" 2>/dev/null; echo $?)
+# A <button> inside the form defaults to type="submit": without
+# type="button" every Add File / Remove / Remove All click also submits
+# the form (empty of files -> ?err=os -> the page reloads behind the
+# file dialog).
+check "console: the per-OS file buttons carry type=button (no accidental submit)" \
+    $(grep -qF 'type="button" class="formgo" id="lfadd"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="lremove"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="lremoveall"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="mfadd"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="mremove"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="mremoveall"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="wfadd"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="wremove"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="wremoveall"' "$RUN/package-new.html" 2>/dev/null; echo $?)
 check "console: the upload JS posts raw 4 MiB chunks to the upload API" \
     $(grep -qF "var CHUNK = 4 * 1024 * 1024" "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "action=chunk&id=" "$RUN/package-new.html" 2>/dev/null; echo $?)

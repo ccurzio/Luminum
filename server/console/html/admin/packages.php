@@ -325,12 +325,12 @@ function pkgAllCheck() {
 						SHA-256 Hash:<br>
 						<span id="lfhash">—</span><br>
 						<br>
-						<button class="formgo" id="lremove" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button>
+						<button type="button" class="formgo" id="lremove" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button>
 						<br>
 						</div>
 					</div>
 					<div style="width: 90%; padding-top: 10px; margin-left: 170px; padding-bottom: 40px;">
-						<button class="formgo" id="lfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Linux')">Add File</button> <button class="formgo" id="lremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Linux')">Remove All</button>
+						<button type="button" class="formgo" id="lfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Linux')">Add File</button> <button type="button" class="formgo" id="lremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Linux')">Remove All</button>
 					</div>
 				</div>
 			</div>
@@ -356,12 +356,12 @@ function pkgAllCheck() {
 						SHA-256 Hash:<br>
 						<span id="mfhash">—</span><br>
 						<br>
-						<button class="formgo" id="mremove" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button>
+						<button type="button" class="formgo" id="mremove" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button>
 						<br>
 						</div>
 					</div>
 					<div style="width: 90%; padding-top: 10px; margin-left: 170px; padding-bottom: 40px;">
-						<button class="formgo" id="mfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Mac')">Add File</button> <button class="formgo" id="mremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Mac')">Remove All</button>
+						<button type="button" class="formgo" id="mfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Mac')">Add File</button> <button type="button" class="formgo" id="mremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Mac')">Remove All</button>
 					</div>
 				</div>
 			</div>
@@ -387,12 +387,12 @@ function pkgAllCheck() {
 						SHA-256 Hash:<br>
 						<span id="wfhash">—</span><br>
 						<br>
-						<button class="formgo" id="wremove" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button>
+						<button type="button" class="formgo" id="wremove" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button>
 						<br>
 						</div>
 					</div>
 					<div style="width: 90%; padding-top: 10px; margin-left: 170px; padding-bottom: 40px;">
-						<button class="formgo" id="wfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Windows')">Add File</button> <button class="formgo" id="wremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Windows')">Remove All</button>
+						<button type="button" class="formgo" id="wfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Windows')">Add File</button> <button type="button" class="formgo" id="wremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Windows')">Remove All</button>
 					</div>
 				</div>
 			</div>
