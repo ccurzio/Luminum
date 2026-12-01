@@ -322,9 +322,6 @@ function pkgAllCheck() {
 						<br>
 						Selected File Size: <span id="lfsel">—</span><br>
 						<br>
-						SHA-256 Hash:<br>
-						<span id="lfhash">—</span><br>
-						<br>
 						<button type="button" class="formgo" id="lremove" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button>
 						<br>
 						</div>
@@ -353,9 +350,6 @@ function pkgAllCheck() {
 						<br>
 						Selected File Size: <span id="mfsel">—</span><br>
 						<br>
-						SHA-256 Hash:<br>
-						<span id="mfhash">—</span><br>
-						<br>
 						<button type="button" class="formgo" id="mremove" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button>
 						<br>
 						</div>
@@ -383,9 +377,6 @@ function pkgAllCheck() {
 						<div>
 						<br>
 						Selected File Size: <span id="wfsel">—</span><br>
-						<br>
-						SHA-256 Hash:<br>
-						<span id="wfhash">—</span><br>
 						<br>
 						<button type="button" class="formgo" id="wremove" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button>
 						<br>
@@ -552,9 +543,9 @@ var pkgUploading = false;
 var pkgFileTarget = null;
 
 var osEls = {
-	Linux:   { sel: 'lfiles', add: 'lfadd', remove: 'lremove', removeall: 'lremoveall', selinfo: 'lfsel', hash: 'lfhash', size: 'lsize', hidden: 'lfiles[]' },
-	Mac:     { sel: 'mfiles', add: 'mfadd', remove: 'mremove', removeall: 'mremoveall', selinfo: 'mfsel', hash: 'mfhash', size: 'msize', hidden: 'mfiles[]' },
-	Windows: { sel: 'wfiles', add: 'wfadd', remove: 'wremove', removeall: 'wremoveall', selinfo: 'wfsel', hash: 'wfhash', size: 'wsize', hidden: 'wfiles[]' }
+	Linux:   { sel: 'lfiles', add: 'lfadd', remove: 'lremove', removeall: 'lremoveall', selinfo: 'lfsel', size: 'lsize', hidden: 'lfiles[]' },
+	Mac:     { sel: 'mfiles', add: 'mfadd', remove: 'mremove', removeall: 'mremoveall', selinfo: 'mfsel', size: 'msize', hidden: 'mfiles[]' },
+	Windows: { sel: 'wfiles', add: 'wfadd', remove: 'wremove', removeall: 'wremoveall', selinfo: 'wfsel', size: 'wsize', hidden: 'wfiles[]' }
 	};
 
 function pkgFileAdd(osel) {
@@ -663,11 +654,9 @@ function pkgFileSelected(osel) {
 	pkgFiles[osel].forEach(function (f) { if (String(f.fileid) === sel.value) { entry = f; } });
 	if (entry) {
 		document.getElementById(els.selinfo).textContent = formatBytes(entry.size, 1);
-		document.getElementById(els.hash).textContent = entry.sha256;
 		}
 	else {
 		document.getElementById(els.selinfo).textContent = '—';
-		document.getElementById(els.hash).textContent = '—';
 		}
 	}
 

@@ -736,8 +736,9 @@ check "console: the per-OS file lists post as repeated hidden inputs" \
     $(grep -qF "hidden: 'lfiles[]'" "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "hidden: 'mfiles[]'" "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "hidden: 'wfiles[]'" "$RUN/package-new.html" 2>/dev/null; echo $?)
-check "console: the selected-file panel shows the SHA-256 hash" \
-    $(grep -qF 'SHA-256 Hash:' "$RUN/package-new.html" 2>/dev/null \
+check "console: the selected-file panel shows the size, no hash readout" \
+    $(grep -qF 'Selected File Size:' "$RUN/package-new.html" 2>/dev/null \
+        && ! grep -qF 'SHA-256 Hash:' "$RUN/package-new.html" 2>/dev/null \
         && ! grep -qF 'MD5 Hash:' "$RUN/package-new.html" 2>/dev/null; echo $?)
 
 head -c 65537 /dev/urandom > "$RUN/pkgfile.bin"
