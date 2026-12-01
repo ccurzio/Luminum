@@ -324,6 +324,18 @@ sub startlistener {
 			next;
 			}
 		if ($pid == 0) {
+			# The parent's SIGCHLD=IGNORE (which auto-reaps these handler
+			# children) is inherited here and breaks $? for every backtick
+			# command in this process: the kernel reaps the subprocess
+			# before Perl's waitpid, which then fails with ECHILD and leaves
+			# $? as a huge nonzero value even when the command succeeded.
+			# Certificate issuance (Luminum::Cert::sign_client_csr) shells
+			# out to openssl and tests $?, so under the inherited disposition
+			# every register/certrenew failed with ISSUANCE_FAILED despite a
+			# valid CSR ("verify OK" in the error text was the tell). Restore
+			# the default disposition for this child's own subprocesses; the
+			# parent still reaps this child via its own IGNORE.
+			$SIG{CHLD} = 'DEFAULT';
 			# Child: bounded TLS handshake + one request/response, then exit.
 			# A socket timeout bounds every read/write, so a stalled handshake
 			# or a silent client cannot hold this connection (or its file

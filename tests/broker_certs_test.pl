@@ -16,6 +16,10 @@
 #      subject to the CA:TRUE check)
 #   4. rejections: garbage CSR, non-EC (RSA) CSR, malformed UIDs,
 #      missing anchor material
+#   5. broker handler context: under the inherited SIGCHLD=IGNORE the
+#      openssl $? checks fail (the 2026-12-01 ISSUANCE_FAILED incident);
+#      the handler child's reset to DEFAULT (broker.pl startlistener)
+#      restores issuance
 #
 # No database and no broker process: the module is exercised directly
 # against scratch openssl material.
@@ -65,7 +69,10 @@ skip_all("OpenSSL 3.0 or newer required (found: " . ($ver || "none") . ")")
     unless $ver =~ /^OpenSSL [3-9]\./;
 
 my $tmp = "/tmp/luminum-brokercerts-test.$$";
-END { remove_tree($tmp) if defined $tmp && -d $tmp; }
+# The section-5 scenario forks children that inherit this END block; the
+# children flag themselves so only the parent removes the tree.
+our $NO_CLEANUP = 0;
+END { remove_tree($tmp) if defined $tmp && -d $tmp && !$NO_CLEANUP; }
 make_path("$tmp/ssl-ca", "$tmp/ssl-import", "$tmp/ssl-noca", "$tmp/work");
 
 # --- scratch PKI: a CA, a server leaf it issued, and a client CSR ----------
@@ -198,6 +205,48 @@ for my $bad (qw(42x 1.5 -1 0x10 (42))) {
 check("reject: empty UID", !$rok && $rres =~ /UID/, $rres);
 ($rok, $rres) = Luminum::Cert::sign_client_csr($csr_pem, "42", "$tmp/ssl-noca/missing.crt", "$tmp/ssl-noca/missing.key");
 check("reject: missing anchor material", !$rok && $rres =~ /not found/, $rres);
+
+# --- 5. broker handler context (SIGCHLD=IGNORE inheritance) -------------------
+# The broker's bootstrap listener sets $SIG{CHLD} = 'IGNORE' so the parent
+# auto-reaps its forked per-connection handlers; the handlers inherit the
+# disposition, and under it $? after any backtick command is garbage
+# (the kernel reaps the subprocess before Perl's waitpid, which fails with
+# ECHILD): sign_client_csr's openssl $? checks then fail for a perfectly
+# valid CSR - the 2026-12-01 incident, where every register/certrenew came
+# back ISSUANCE_FAILED with "verify OK" in the error text. broker.pl's
+# handler child resets the disposition to DEFAULT before doing work; this
+# scenario exercises both sides from a forked child, as the broker runs it.
+sub sigchld_scenario {
+    my ($reset, $resfile) = @_;
+    my $saved = $SIG{CHLD};
+    $SIG{CHLD} = 'IGNORE';    # the broker parent's disposition
+    my $pid = fork();
+    if (!defined $pid) { $SIG{CHLD} = $saved; die "fork: $!"; }
+    if ($pid == 0) {
+        $NO_CLEANUP = 1;                     # the child must not remove $tmp
+        $SIG{CHLD} = 'DEFAULT' if $reset;    # the broker.pl fix
+        my ($ok, $res) = Luminum::Cert::sign_client_csr(
+            $csr_pem, "99", "$tmp/ssl-import/server.crt", "$tmp/ssl-import/server.key");
+        open(my $rf, ">", $resfile) or exit 9;
+        print $rf (($ok ? "OK" : "FAIL: $res"), "\n");
+        close($rf);
+        exit($ok ? 0 : 1);
+    }
+    # The parent is under IGNORE: the child is auto-reaped, so poll the
+    # result file instead of waitpid.
+    my $deadline = time() + 60;
+    while (!-e $resfile && time() < $deadline) { sleep 0.2; }
+    $SIG{CHLD} = $saved;
+    my $text = "";
+    if (open(my $rf, "<", $resfile)) { local $/; $text = <$rf>; close($rf); }
+    return (defined $pid, $text);
+}
+my ($sfok, $stext) = sigchld_scenario(0, "$tmp/work/sigchld-inherited.txt");
+check("handler context: inherited SIGCHLD=IGNORE breaks issuance (the bug)",
+    $sfok && $stext =~ /^FAIL:.*verify OK/i, $stext || "no result");
+my ($dfok, $dtext) = sigchld_scenario(1, "$tmp/work/sigchld-reset.txt");
+check("handler context: the child's reset to DEFAULT restores issuance",
+    $dfok && $dtext =~ /^OK$/, $dtext || "no result");
 
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";

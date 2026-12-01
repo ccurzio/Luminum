@@ -294,6 +294,17 @@ check "client stored MQTTSECRET from the registration response" $([ -n "$(cfgval
 check "client stored MQTTHOST from the registration response" $([ "$(cfgval MQTTHOST)" = "$LADDR" ]; echo $?)
 check "client stored MQTTPORT from the registration response" $([ "$(cfgval MQTTPORT)" = "$MPORT" ]; echo $?)
 check "client stored SRVPUB from the registration response" $([ -n "$(cfgval SRVPUB)" ]; echo $?)
+# Client TLS certificate (protocol 7.1 v1.1): the client presents a P-256
+# CSR at registration and the broker signs it into the channel certificate
+# (CN = luminum-client-{UID}) inside the signed response. Issuance runs in
+# the bootstrap handler's forked child - where the inherited SIGCHLD=IGNORE
+# used to break the openssl $? checks and every issuance failed with
+# ISSUANCE_FAILED (2026-12-01 incident); the handler child now resets the
+# disposition before doing work.
+check "client stored the issued TLS certificate (config/client.crt)" \
+    $([ -s "$HOME_TEST/config/client.crt" ]; echo $?) "see $RUN/client.log"
+check "issued certificate carries CN=luminum-client-$UID_C" \
+    $(openssl x509 -in "$HOME_TEST/config/client.crt" -noout -subject 2>/dev/null | grep -q "luminum-client-$UID_C"; echo $?)
 
 # Install UUID: the client generates CLUUID on first start and presents it
 # at registration; the broker must store it in AUTH.UUID (protocol 3.1).
