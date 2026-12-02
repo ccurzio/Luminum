@@ -84,7 +84,7 @@ else {
 
 <?php if (!isset($_GET['view']) || $_GET['view'] == "home"): ?>
 
-<?php elseif ($_GET['view'] == "clientstatus"): ?>
+<?php elseif ($_GET['view'] == "endpointstatus"): ?>
 <?php include ("admin/cstatus.php"); ?>
 
 <?php elseif ($_GET['view'] == "missing"): ?>

@@ -1,13 +1,13 @@
 <?php
 //
-// Client Status. The table is rendered client-side by LuminumTable from the
-// JSON served by /api/clients.php and kept live via AJAX polling. The PHP
-// here is only the page shell; all data flows through the API.
+// Endpoint Status. The table is rendered client-side by LuminumTable from
+// the JSON served by /api/clients.php and kept live via AJAX polling. The
+// PHP here is only the page shell; all data flows through the API.
 //
 ?>
 
 <div class="content">
-	<h1>Client Status</h1>
+	<h1>Endpoint Status</h1>
 
 	<div class="module-content" style="display: flex; justify-content: space-between; align-items: flex-start; width: 70%; float: left; margin-right: 0px;">
 		<div style="display: block; width: 100%;">
@@ -145,10 +145,13 @@ function cstatusButtons(n) {
 }
 
 // Deregister the selected endpoints (protocol 6.1): a confirmation names
-// what will happen, then each selected UID is queued for the broker's MQTT
-// worker, which removes the endpoint - its MQTT credentials and its AUTH
-// and STATUS rows. The table's next poll no longer lists the deregistered
-// UIDs; the selection is cleared for them.
+// what will happen; on confirm the overlay stays up - the page stays dimmed
+// and the same popup shows no buttons, just the spinner and "Please
+// wait..." - while each selected UID is queued for the broker's MQTT
+// worker, which removes the endpoint (its MQTT credentials and its AUTH and
+// STATUS rows). Once the queueing settles the user is returned to the
+// console: the page reloads, so the deregistered UIDs are gone from the
+// table and the selection is cleared.
 function cstatusDeregister() {
 	var uids = [];
 	for (var k in cstatusState.selected) {
@@ -157,17 +160,21 @@ function cstatusDeregister() {
 	if (uids.length === 0) { return; }
 	var plural = uids.length > 1;
 	LuminumOverlay.show({
-		title: plural ? 'Deregister ' + uids.length + ' Endpoints' : 'Deregister Endpoint',
+		title: plural ? 'Deregister Endpoints?' : 'Deregister Endpoint?',
 		message: (plural ? 'The endpoints' : 'The endpoint') + ' will be removed from the server and will no longer be able to communicate with it. This cannot be undone.',
 		buttons: [
 			{ label: 'Cancel', onclick: function () { LuminumOverlay.hide(); } },
 			{
 				label: 'Deregister',
 				onclick: function () {
-					LuminumOverlay.hide();
-					var btn = document.getElementById('deregister');
-					btn.disabled = true;
-					btn.textContent = 'Deregistering...';
+					// The overlay stays dimmed: the same popup, no buttons,
+					// just the spinner and "Please wait...". LuminumOverlay
+					// sets the message's textContent, so the spinner is
+					// injected as markup directly (the popup is
+					// text-align: center, so both center).
+					document.getElementById('overlay-buttons').innerHTML = '';
+					document.getElementById('overlay-message').innerHTML =
+						'<img src="icons/spinner.gif" style="width: 50px; height: 50px; display: block; margin: 0 auto 10px auto;">Please wait...';
 					var meta = document.querySelector('meta[name="csrf-token"]');
 					var pending = uids.length;
 					var failed = 0;
@@ -186,17 +193,17 @@ function cstatusDeregister() {
 						}).catch(function () { failed++; }).then(function () {
 							pending--;
 							if (pending > 0) { return; }
-							btn.textContent = 'Deregister';
 							uids.forEach(function (u) { delete cstatusState.selected[u]; });
 							if (failed > 0) {
 								LuminumOverlay.show({
 									title: 'Deregister',
 									message: failed + ' of ' + uids.length + ' endpoint(s) could not be deregistered.',
-									buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
+									buttons: [{ label: 'OK', onclick: function () { window.location.href = '/index.php?view=endpointstatus'; } }]
 								});
+							} else {
+								LuminumOverlay.hide();
+								window.location.href = '/index.php?view=endpointstatus';
 							}
-							cstatusApply();
-							if (cstatusPoll) { cstatusPoll.refresh(); }
 						});
 					});
 				}
@@ -628,7 +635,7 @@ cstatusStartClock();
 cstatusPoll = LuminumTable.poll('/api/clients.php', {
 	interval: 5000,
 	onData: function (data) { cstatusData = data; cstatusStopClock(); cstatusApply(); },
-	onError: function (err) { console.error('Client Status poll failed:', err); }
+	onError: function (err) { console.error('Endpoint Status poll failed:', err); }
 });
 cstatusPoll.refresh();
 </script>

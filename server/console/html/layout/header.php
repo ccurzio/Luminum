@@ -143,7 +143,7 @@ $ienabled = $invinfo["CVAL"];
 				<div class="submenu">
 					<a href="#" class="submenu-link" style="cursor: default;">Endpoints <span class="arrow">▸</span></a>
 					<div class="submenu-content">
-						<a href="/index.php?view=clientstatus">Client Status</a>
+						<a href="/index.php?view=endpointstatus">Endpoint Status</a>
 						<a href="/index.php?view=egroups">Endpoint Groups</a>
 						<a href="/index.php?view=missing">Missing Clients</a>
 					</div>
