@@ -611,7 +611,7 @@ if (pkgDeleteBtn) {
 					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="lpkgcmd" name="lscript" style="width: 400px;" value="/bin/sh ./" disabled="disabled">
 					</div>
-					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px; overflow: hidden;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
 						<select id="lfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Linux')"></select>
@@ -624,7 +624,7 @@ if (pkgDeleteBtn) {
 						<br>
 						Selected File Size: <span id="lfsel">—</span><br>
 						<br>
-						<button type="button" class="formgo" id="lremove" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button> <button type="button" class="formgo" id="ldownload" disabled="disabled" onclick="pkgFileDownload('Linux')">Download</button>
+						<button type="button" class="formgo" id="lremove" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button> <button type="button" class="formgo" id="ldownload" disabled="disabled" onclick="pkgFileDownload('Linux')">Download</button>
 						<br>
 						</div>
 					</div>
@@ -639,7 +639,7 @@ if (pkgDeleteBtn) {
 					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="mpkgcmd" name="mscript" style="width: 400px;" value="/bin/sh ./" disabled="disabled">
 					</div>
-					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px; overflow: hidden;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
 						<select id="mfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Mac')"></select>
@@ -652,7 +652,7 @@ if (pkgDeleteBtn) {
 						<br>
 						Selected File Size: <span id="mfsel">—</span><br>
 						<br>
-						<button type="button" class="formgo" id="mremove" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button> <button type="button" class="formgo" id="mdownload" disabled="disabled" onclick="pkgFileDownload('Mac')">Download</button>
+						<button type="button" class="formgo" id="mremove" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button> <button type="button" class="formgo" id="mdownload" disabled="disabled" onclick="pkgFileDownload('Mac')">Download</button>
 						<br>
 						</div>
 					</div>
@@ -667,7 +667,7 @@ if (pkgDeleteBtn) {
 					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="wpkgcmd" name="wscript" style="width: 400px;" value="cmd.exe .\" disabled="disabled">
 					</div>
-					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px; overflow: hidden;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
 						<select id="wfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Windows')"></select>
@@ -680,7 +680,7 @@ if (pkgDeleteBtn) {
 						<br>
 						Selected File Size: <span id="wfsel">—</span><br>
 						<br>
-						<button type="button" class="formgo" id="wremove" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button> <button type="button" class="formgo" id="wdownload" disabled="disabled" onclick="pkgFileDownload('Windows')">Download</button>
+						<button type="button" class="formgo" id="wremove" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button> <button type="button" class="formgo" id="wdownload" disabled="disabled" onclick="pkgFileDownload('Windows')">Download</button>
 						<br>
 						</div>
 					</div>
