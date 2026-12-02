@@ -20,7 +20,7 @@ function luminum_sensor_os_types($os) {
 
 // The result types the create form offers (CONTENT.SENSORS.RTYPE).
 function luminum_sensor_result_types() {
-	return ['text', 'number', 'bool', 'ipaddress', 'datetime'];
+	return ['text', 'number', 'bool'];
 }
 
 // Split a stored TIMEOUT value ("30S"/"2M") back into the form's timeout
@@ -84,6 +84,10 @@ function luminum_validate_sensor_create($post) {
 	}
 	$usecase = isset($post['case']) ? 1 : 0;
 	$csplit = isset($post['split']) ? 1 : 0;
+	// Boolean results cannot be case-matched or split into columns (the
+	// form disables both options for a bool sensor); ignore any posted
+	// values so they cannot be stored.
+	if ($rtype === 'bool') { $usecase = 0; $csplit = 0; }
 	$delimiter = null;
 	$outcols = null;
 	if ($csplit === 1) {

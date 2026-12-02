@@ -226,6 +226,15 @@ $sensorcount = mysqli_num_rows($sensorquery);
 				$sensor = ($sq && mysqli_num_rows($sq) > 0) ? $sq->fetch_assoc() : null;
 			}
 		}
+		// Create mode: the Server Options "Default Content Set for new
+		// Sensors" (SYSTEM.CONFIG DEFSENSORSET) preselects the set. When the
+		// key is unset or names a set the form does not list, the first
+		// option stands (the browser's default selection).
+		$defsensorset = null;
+		if ($sensor === null) {
+			$dq = mysqli_query($db, "select CVAL from SYSTEM.CONFIG where CKEY = 'DEFSENSORSET'");
+			if ($dq && ($dr = $dq->fetch_assoc()) !== null && ctype_digit($dr['CVAL'])) { $defsensorset = (int)$dr['CVAL']; }
+		}
 		$tparts = ($sensor !== null) ? luminum_sensor_timeout_parts($sensor['TIMEOUT']) : null;
 		// The sensor's category/set names, for the pre-selected options (the
 		// set may be one the form's list does not offer, e.g. "Luminum Core").
@@ -250,10 +259,12 @@ $sensorcount = mysqli_num_rows($sensorquery);
 				'lstype' => $sensor['LSTYPE'], 'lscript' => $sensor['LSCRIPT'],
 				'mstype' => $sensor['MSTYPE'], 'mscript' => $sensor['MSCRIPT'],
 				'wstype' => $sensor['WSTYPE'], 'wscript' => $sensor['WSCRIPT'],
-				'csplit' => (int)$sensor['CSPLIT'],
+				// A bool sensor cannot split (the form disables the option); a
+			// legacy bool+split sensor's stored state is not restored.
+			'csplit' => ((int)$sensor['CSPLIT'] === 1 && $sensor['RTYPE'] !== 'bool') ? 1 : 0,
 				// The stored column names (the OUTCOLS value split back on
 				// the sensor's delimiter) for the form's column fields.
-				'outcols' => ((int)$sensor['CSPLIT'] === 1 && $sensor['OUTCOLS'] !== null && $sensor['DELIMITER'] !== null)
+				'outcols' => ((int)$sensor['CSPLIT'] === 1 && $sensor['RTYPE'] !== 'bool' && $sensor['OUTCOLS'] !== null && $sensor['DELIMITER'] !== null)
 					? explode($sensor['DELIMITER'], $sensor['OUTCOLS'])
 					: null,
 			];
@@ -319,23 +330,27 @@ $sensorcount = mysqli_num_rows($sensorquery);
 			<div style="float: left; z-index: 10;">
 				<table style="margin-top: 10px; margin-bottom: 20px; border: 0;">
 				<tr><td style="background-color: transparent; border: 0; color: #444;">Name: <span style="color: red;">*</span></td><td style="background-color: transparent; border: 0; color: #444;">Timeout: <span style="color: red;">*</span> <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Specifies how long the server should wait for the sensor to provide an answer<br><br>Default: 30 Seconds</span></div></td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgname" style="width: 400px;" maxlength="128" value="<?php print $sensor !== null ? htmlspecialchars($sensor['NAME'], ENT_QUOTES) : ''; ?>"></td><td style="background-color: transparent; border: 0; color: #444;"><input id="timeout" name="timeout" type="text" style="width: 30px;" value="<?php print $tparts !== null ? $tparts['num'] : '30'; ?>" maxlength="3"><select id="tint" name="tint" style="width: 100px; margin-left: 10px; height: 33px;"><option value="sec"<?php print ($tparts !== null && $tparts['unit'] === 'sec') ? ' selected="selected"' : ''; ?>>Second(s)</option><option value="min"<?php print ($tparts !== null && $tparts['unit'] === 'min') ? ' selected="selected"' : ''; ?>>Minute(s)</option></select></td></tr>
+								<!-- The two-column layout puts Timeout/Result Type to the right of
+				     Name/Description, but the tab order follows the field labels
+				     (tabindex 1-7); every later control keeps its document order. -->
+				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgname" tabindex="1" style="width: 400px;" maxlength="128" value="<?php print $sensor !== null ? htmlspecialchars($sensor['NAME'], ENT_QUOTES) : ''; ?>"></td><td style="background-color: transparent; border: 0; color: #444;"><input id="timeout" name="timeout" tabindex="3" type="text" style="width: 30px;" value="<?php print $tparts !== null ? $tparts['num'] : '30'; ?>" maxlength="3"><select id="tint" name="tint" tabindex="4" style="width: 100px; margin-left: 10px; height: 33px;"><option value="sec"<?php print ($tparts !== null && $tparts['unit'] === 'sec') ? ' selected="selected"' : ''; ?>>Second(s)</option><option value="min"<?php print ($tparts !== null && $tparts['unit'] === 'min') ? ' selected="selected"' : ''; ?>>Minute(s)</option></select></td></tr>
 				<tr><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Description: <span style="color: red;">*</span></td><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Result Type: <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Defines the format of the sensor output<br><br>Default: Text</span></div></td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgdesc" style="width: 400px;" maxlength="128" value="<?php print $sensor !== null ? htmlspecialchars($sensor['DESCRIPTION'], ENT_QUOTES) : ''; ?>"></td><td style="background-color: transparent; border: 0; color: #444;"><select id="rtype" name="rtype" style="font-size: 15px; height: 33px; width: 300px; margin-left: 2px; margin-right: 30px;"><option value="text"<?php print ($sensor !== null && $sensor['RTYPE'] === 'text') ? ' selected="selected"' : ''; ?>>Text</option><option value="number"<?php print ($sensor !== null && $sensor['RTYPE'] === 'number') ? ' selected="selected"' : ''; ?>>Number</option><option value="bool"<?php print ($sensor !== null && $sensor['RTYPE'] === 'bool') ? ' selected="selected"' : ''; ?>>Boolean</option><option value="ipaddress"<?php print ($sensor !== null && $sensor['RTYPE'] === 'ipaddress') ? ' selected="selected"' : ''; ?>>IP Address</option><option value="datetime"<?php print ($sensor !== null && $sensor['RTYPE'] === 'datetime') ? ' selected="selected"' : ''; ?>>Date/Time Stamp</option></td></tr>
+				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgdesc" tabindex="2" style="width: 400px;" maxlength="128" value="<?php print $sensor !== null ? htmlspecialchars($sensor['DESCRIPTION'], ENT_QUOTES) : ''; ?>"></td><td style="background-color: transparent; border: 0; color: #444;"><select id="rtype" name="rtype" tabindex="5" onchange="rtypeToggle()" style="font-size: 15px; height: 33px; width: 300px; margin-left: 2px; margin-right: 30px;"><option value="text"<?php print ($sensor !== null && $sensor['RTYPE'] === 'text') ? ' selected="selected"' : ''; ?>>Text</option><option value="number"<?php print ($sensor !== null && $sensor['RTYPE'] === 'number') ? ' selected="selected"' : ''; ?>>Number</option><option value="bool"<?php print ($sensor !== null && $sensor['RTYPE'] === 'bool') ? ' selected="selected"' : ''; ?>>Boolean</option></td></tr>
 				<tr><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Content Set: <span style="color: red;">*</span></td><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Category:</td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444;"><select id="contentset" name="contentset" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
+				<tr><td style="background-color: transparent; border: 0; color: #444;"><select id="contentset" name="contentset" tabindex="6" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
 				<?php
 				$csetlisted = false;
 				while ($csrow = mysqli_fetch_assoc($csets)) {
 					$iscur = ($sensor !== null && (int)$csrow["ID"] === (int)$sensor['CSET']);
+					$isdef = ($sensor === null && $defsensorset !== null && (int)$csrow["ID"] === $defsensorset);
 					if ($iscur) { $csetlisted = true; }
-					print "<option value=\"" . $csrow["ID"] . "\"" . ($iscur ? ' selected="selected"' : '') . ">" . $csrow["NAME"] . "</option>\n";
+					print "<option value=\"" . $csrow["ID"] . "\"" . (($iscur || $isdef) ? ' selected="selected"' : '') . ">" . $csrow["NAME"] . "</option>\n";
 					}
 				if ($sensor !== null && !$csetlisted && $csetname !== null) {
 					print "<option value=\"" . (int)$sensor['CSET'] . "\" selected=\"selected\">" . htmlspecialchars($csetname, ENT_QUOTES) . "</option>\n";
 					}
 				?>
-				</select></td><td style="background-color: transparent; border: 0; color: #444;"><select id="category" name="category" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
+				</select></td><td style="background-color: transparent; border: 0; color: #444;"><select id="category" name="category" tabindex="7" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
 				<option value="none">(None)</option>
 				<?php
 				if ($sensor !== null && $sensor['CATEGORY'] !== null && $catname !== null) {
@@ -343,8 +358,8 @@ $sensorcount = mysqli_num_rows($sensorquery);
 					}
 				?>
 				</select></td></tr>
-				<tr><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444; font-weight: normal;" colspan="2"><input type="checkbox" id="case" name="case"<?php print ($sensor !== null && (int)$sensor['USECASE'] === 1) ? ' checked="checked"' : ''; ?>><span style="cursor: normal; user-select: none;" onclick="caseToggle()"> Results are Case Sensitive</span> <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Instructs the server to force case sensitive matching for the sensor output<br><br>Default: Disabled</span></div></td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444; font-weight: normal;" colspan="2"><input type="checkbox" id="split" name="split" onclick="toggleSplit()"<?php print ($sensor !== null && (int)$sensor['CSPLIT'] === 1) ? ' checked="checked"' : ''; ?>><span style="cursor: normal; user-select: none;" onclick="csToggle()"> Split Results into Columns </span><div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Allows the server to split the sensor output and display the split segments in separate columns within a query response<br><br>Default: Disabled</span></div><span class="delform" style="margin-left: 50px; opacity: 0;">Delimeter: </span><span class="delform" style="opacity: 0; color: red;">*</span><input class="delform" id="delimeter" name="delimeter" type="text" style="opacity: 0; margin-left: 15px; width: 5px;" maxlength="1" value="<?php print ($sensor !== null && $sensor['DELIMITER'] !== null) ? htmlspecialchars($sensor['DELIMITER'], ENT_QUOTES) : '|'; ?>"></td></tr>
+				<tr><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444; font-weight: normal;" colspan="2"><input type="checkbox" id="case" name="case"<?php print ($sensor !== null && (int)$sensor['USECASE'] === 1 && $sensor['RTYPE'] !== 'bool') ? ' checked="checked"' : ''; ?><?php print ($sensor !== null && $sensor['RTYPE'] === 'bool') ? ' disabled="disabled"' : ''; ?>><span style="cursor: normal; user-select: none;" onclick="caseToggle()"> Results are Case Sensitive</span> <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Instructs the server to force case sensitive matching for the sensor output<br><br>Default: Disabled</span></div></td></tr>
+				<tr><td style="background-color: transparent; border: 0; color: #444; font-weight: normal;" colspan="2"><input type="checkbox" id="split" name="split" onclick="toggleSplit()"<?php print ($sensor !== null && (int)$sensor['CSPLIT'] === 1 && $sensor['RTYPE'] !== 'bool') ? ' checked="checked"' : ''; ?><?php print ($sensor !== null && $sensor['RTYPE'] === 'bool') ? ' disabled="disabled"' : ''; ?>><span style="cursor: normal; user-select: none;" onclick="csToggle()"> Split Results into Columns </span><div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Allows the server to split the sensor output and display the split segments in separate columns within a query response<br><br>Default: Disabled</span></div><span class="delform" style="margin-left: 50px; opacity: 0;">Delimeter: </span><span class="delform" style="opacity: 0; color: red;">*</span><input class="delform" id="delimeter" name="delimeter" type="text" style="opacity: 0; margin-left: 15px; width: 5px;" maxlength="1" value="<?php print ($sensor !== null && $sensor['DELIMITER'] !== null) ? htmlspecialchars($sensor['DELIMITER'], ENT_QUOTES) : '|'; ?>"></td></tr>
 				<!-- The output column names: the row appears when "Split Results
 				     into Columns" is checked, carrying two fields
 				     (splitting needs at least two columns). Each
@@ -475,6 +490,7 @@ tiElement.addEventListener('input', function(event) {
 
 function caseToggle() {
 	const checkbox = document.getElementById("case");
+	if (checkbox.disabled) { return; }
 
 	if (checkbox.checked == true) { checkbox.checked = false; }
 	else { checkbox.checked = true; }
@@ -482,10 +498,40 @@ function caseToggle() {
 
 function csToggle() {
 	const checkbox = document.getElementById("split");
+	if (checkbox.disabled) { return; }
 
 	if (checkbox.checked == true) { checkbox.checked = false; }
 	else { checkbox.checked = true; }
 	toggleSplit();
+	}
+
+// Boolean results cannot be case-matched or split into columns: selecting
+// Boolean deselects and disables both options (remembering their prior
+// checked state), and switching back to another type re-enables them with
+// that state restored. The column row follows the split checkbox either
+// way.
+var caseState = false;
+var splitState = false;
+function rtypeToggle() {
+	const caseCb = document.getElementById("case");
+	const splitCb = document.getElementById("split");
+
+	if (document.getElementById("rtype").value === "bool") {
+		if (!caseCb.disabled) { caseState = caseCb.checked; }
+		if (!splitCb.disabled) { splitState = splitCb.checked; }
+		caseCb.checked = false;
+		splitCb.checked = false;
+		caseCb.disabled = true;
+		splitCb.disabled = true;
+		}
+	else {
+		caseCb.disabled = false;
+		splitCb.disabled = false;
+		caseCb.checked = caseState;
+		splitCb.checked = splitState;
+		}
+	toggleSplit();
+	formCheck();
 	}
 
 function paramToggle() {
@@ -822,10 +868,10 @@ document.getElementById('cancel').addEventListener('click', function (e) {
 	e.preventDefault();
 	LuminumOverlay.show({
 		title: 'Unsaved Changes',
-		message: 'You have made changes to this sensor that have not been saved. Leave without saving them?',
+		message: 'Are you sure you want to cancel?',
 		buttons: [
 			{ label: 'Go Back', onclick: function () { LuminumOverlay.hide(); } },
-			{ label: 'Leave', onclick: function () { LuminumOverlay.hide(); window.location.href = '/index.php?view=sensors'; } }
+			{ label: 'Confirm', onclick: function () { LuminumOverlay.hide(); window.location.href = '/index.php?view=sensors'; } }
 		]
 	});
 	});

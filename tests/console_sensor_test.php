@@ -106,9 +106,23 @@ foreach (['', str_repeat('x', 129)] as $bad) {
 }
 
 // --- rtype / cset / category -------------------------------------------------
-$p = base_post(); $p['rtype'] = 'boolean';
+ok("result types are text/number/bool", luminum_sensor_result_types() === ['text', 'number', 'bool']);
+foreach (['boolean', 'ipaddress', 'datetime', 'IPAddress', 'TEXT'] as $bad) {
+    $p = base_post(); $p['rtype'] = $bad;
+    $v = luminum_validate_sensor_create($p);
+    ok("rtype " . var_export($bad, true) . " rejected", $v['ok'] === false && $v['err'] === 'rtype');
+}
+$p = base_post(); $p['rtype'] = 'bool';
 $v = luminum_validate_sensor_create($p);
-ok("unknown rtype rejected", $v['ok'] === false && $v['err'] === 'rtype');
+ok("bool rtype accepted", $v['ok'] === true && $v['sensor']['RTYPE'] === 'bool', json_encode($v));
+// Boolean results cannot be case-matched or split into columns: the form
+// disables both options, and the validator ignores any posted values.
+$p = base_post(); $p['rtype'] = 'bool'; $p['case'] = 'on';
+$v = luminum_validate_sensor_create($p);
+ok("bool ignores a posted case checkbox", $v['ok'] === true && $v['sensor']['USECASE'] === 0, json_encode($v));
+$p = base_post(); $p['rtype'] = 'bool'; $p['split'] = 'on'; $p['delimeter'] = '|'; $p['outcol'] = ['Name', 'Version'];
+$v = luminum_validate_sensor_create($p);
+ok("bool ignores a posted split checkbox", $v['ok'] === true && $v['sensor']['CSPLIT'] === 0 && $v['sensor']['DELIMITER'] === null && $v['sensor']['OUTCOLS'] === null, json_encode($v));
 
 foreach (['', '0', 'abc', '-1'] as $bad) {
     $p = base_post(); $p['contentset'] = $bad;
