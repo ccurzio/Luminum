@@ -11,7 +11,7 @@
 #     and marked ACKED on the client's response
 #   - the web console (nginx + php-fpm) serves the logged-in admin: the
 #     unauthenticated API is rejected (401), the login issues a session, and
-#     /api/clients.php + the Client Status page show the registered client
+#     /api/clients.php + the Endpoint Status page show the registered client
 #
 # This proves the whole installer -> broker -> mosquitto -> client -> console
 # path, which the isolated scratch tests (mqtt_client_test.sh,
@@ -445,7 +445,7 @@ check "login: PHP session cookie issued" \
 check "login: session row recorded in AUTH.SESSION" \
     $([ "$(dbq "select count(*) from AUTH.SESSION;")" -ge 1 ]; echo $?)
 
-# The Client Status API must show the client that registered and checked in
+# The Endpoint Status API must show the client that registered and checked in
 # above, with the hostname and state the worker wrote to CLIENTS.STATUS.
 HOST_DB=$(dbq "select HOSTNAME from CLIENTS.STATUS where ID=$UID_C;")
 code=$(curl -k -s -o "$RUN/api-clients.json" -w '%{http_code}' -b "$RUN/cookies" \
@@ -466,11 +466,11 @@ assert row["lastseen_ts"] <= data["server_ts"], "lastseen_ts after server clock"
 EOF
 check "api: registered client listed with hostname and OK state" $? "see $RUN/api-clients.json"
 
-# The Client Status page itself renders for the logged-in session.
+# The Endpoint Status page itself renders for the logged-in session.
 code=$(curl -k -s -o "$RUN/cstatus.html" -w '%{http_code}' -b "$RUN/cookies" \
-    "https://127.0.0.1:$WPORT/index.php?view=clientstatus")
-check "console: Client Status page renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
-check "console: Client Status table markup present" \
+    "https://127.0.0.1:$WPORT/index.php?view=endpointstatus")
+check "console: Endpoint Status page renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: Endpoint Status table markup present" \
     $(grep -q 'id="cstable"' "$RUN/cstatus.html" 2>/dev/null; echo $?)
 # The page head carries the CSRF meta tag (the console JS reads it for the
 # X-CSRF-Token header on /api/touch.php and /api/commands.php); the token is
@@ -499,7 +499,7 @@ check "console: default.css shrinks the table data row text" \
         && grep -q 'font-size: 14px' "$RUN/default.css" 2>/dev/null; echo $?)
 # The top row is the standard format: refresh button, displayed of
 # total Items, and the (N Selected) suffix span.
-check "console: Client Status top row is refresh + displayed of total Items" \
+check "console: Endpoint Status top row is refresh + displayed of total Items" \
     $(grep -q 'id="refresh"' "$RUN/cstatus.html" 2>/dev/null \
         && grep -q 'id="viscount"' "$RUN/cstatus.html" 2>/dev/null \
         && grep -q 'id="totcount"' "$RUN/cstatus.html" 2>/dev/null \
@@ -507,7 +507,7 @@ check "console: Client Status top row is refresh + displayed of total Items" \
 # The footer clock starts as "Processing Query... 0.00 Seconds" (the page
 # script flips the prefix to "Query Completed in" when the first poll's
 # database query completes).
-check "console: Client Status footer carries the processing clock" \
+check "console: Endpoint Status footer carries the processing clock" \
     $(grep -q 'id="cstatusfootprefix"' "$RUN/cstatus.html" 2>/dev/null \
         && grep -q 'Processing Query...' "$RUN/cstatus.html" 2>/dev/null; echo $?)
 check "console: check-in filter offers Check-in Interval(s)" \
@@ -556,7 +556,7 @@ check "console: default.css styles the sort marker and header cursor" \
     $(grep -qF '.luminum-sort' "$RUN/default.css" 2>/dev/null \
         && grep -qF 'tr.luminum-head td' "$RUN/default.css" 2>/dev/null \
         && grep -q 'cursor: pointer' "$RUN/default.css" 2>/dev/null; echo $?)
-check "console: Client Status header is sortable" \
+check "console: Endpoint Status header is sortable" \
     $(grep -q 'attachHeaderSort' "$RUN/cstatus.html" 2>/dev/null; echo $?)
 # Each static list table page attaches the sort wiring next to its text
 # filter wiring.
@@ -608,6 +608,82 @@ check "console: the column fields carry the query builder's add button and a rem
 check "console: toggleSplit shows the column field row and restores two fields" \
     $(grep -q 'document.getElementById("colrow").style.display = checkbox.checked ? "" : "none"' "$RUN/sensor-new.html" 2>/dev/null \
         && grep -q 'while (container.children.length < 2)' "$RUN/sensor-new.html" 2>/dev/null; echo $?)
+# The result type select offers only Text, Number, and Boolean (the IP
+# Address and Date/Time Stamp options are gone), and changing it drives
+# the bool case/split disable (rtypeToggle).
+# (the select's closing tag is implied by the following </td> in the markup)
+rtline=$(grep -o '<select id="rtype".*</td>' "$RUN/sensor-new.html" 2>/dev/null)
+rtflag=0
+[ "$(printf '%s' "$rtline" | grep -o '<option' | wc -l)" = "3" ] || rtflag=1
+printf '%s' "$rtline" | grep -q 'ipaddress' && rtflag=1
+printf '%s' "$rtline" | grep -q 'datetime' && rtflag=1
+check "console: the result type select offers only Text, Number, and Boolean" "$rtflag" "got: $rtline"
+check "console: the result type select is wired to rtypeToggle" \
+    $(grep -q 'id="rtype" name="rtype" tabindex="5" onchange="rtypeToggle()"' "$RUN/sensor-new.html" 2>/dev/null; echo $?)
+# The two-column layout puts Timeout/Result Type right of Name/Description,
+# so the top fields carry explicit tabindex values for the label order
+# (Name, Description, Timeout number+unit, Result Type, Content Set,
+# Category); every later control keeps its document order.
+tabflag=0
+grep -q 'name="pkgname" tabindex="1"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+grep -q 'name="pkgdesc" tabindex="2"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="timeout" name="timeout" tabindex="3"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="tint" name="tint" tabindex="4"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="rtype" name="rtype" tabindex="5"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="contentset" name="contentset" tabindex="6"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="category" name="category" tabindex="7"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
+check "console: the sensor form's top fields tab in label order (tabindex 1-7)" "$tabflag"
+# The Cancel button's unsaved-changes overlay (both sensor and package
+# forms) asks "Are you sure you want to cancel?" with Go Back / Confirm.
+check "console: the sensor form's cancel overlay asks to confirm with Go Back and Confirm" \
+    $(grep -q "message: 'Are you sure you want to cancel?'" "$RUN/sensor-new.html" 2>/dev/null \
+        && grep -q "label: 'Go Back'" "$RUN/sensor-new.html" 2>/dev/null \
+        && grep -q "label: 'Confirm'" "$RUN/sensor-new.html" 2>/dev/null \
+        && ! grep -q "Leave without saving them?" "$RUN/sensor-new.html" 2>/dev/null \
+        && ! grep -q "label: 'Leave'" "$RUN/sensor-new.html" 2>/dev/null; echo $?)
+# The Server Options "Default Content Set for new Sensors" (SYSTEM.CONFIG
+# DEFSENSORSET) preselects the create form's content set; the installer
+# does not seed the key, so with it unset no option is preselected.
+csetline=$(sed -n '/<select id="contentset"/,/<\/select>/p' "$RUN/sensor-new.html" 2>/dev/null)
+check "console: with no default content set configured, no set is preselected" \
+    $([ -n "$csetline" ] && ! printf '%s\n' "$csetline" | grep -q 'selected="selected"'; echo $?) "got: $csetline"
+dbq "delete from SYSTEM.CONFIG where CKEY='DEFSENSORSET'; insert into SYSTEM.CONFIG (CKEY,CVAL) values ('DEFSENSORSET','$CSET_ID');"
+code=$(curl -k -s -o "$RUN/sensor-new-def.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=sensors&action=new")
+csetline=$(sed -n '/<select id="contentset"/,/<\/select>/p' "$RUN/sensor-new-def.html" 2>/dev/null)
+check "console: the create form preselects the default content set from the server options" \
+    $([ "$code" = "200" ] && printf '%s\n' "$csetline" | grep -q "value=\"$CSET_ID\" selected=\"selected\""; echo $?) "got: $csetline"
+# A bool sensor: the form disables Case Sensitive and Split Results, and
+# the validator ignores posted values for both (USECASE/CSPLIT store 0).
+code=$(curl -k -s -D "$RUN/sensor-bool-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "pkgname=Deploy Bool Sensor" \
+    --data-urlencode "pkgdesc=Boolean-output sensor created by the deploy test" \
+    --data-urlencode "timeout=30" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "rtype=bool" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lstype=shell" \
+    --data-urlencode "lscript=echo true" \
+    --data-urlencode "case=on" \
+    --data-urlencode "split=on" \
+    --data-urlencode "delimeter=|" \
+    --data-urlencode "outcol[]=Name" \
+    --data-urlencode "outcol[]=Value" \
+    "https://127.0.0.1:$WPORT/admin/sensors.php")
+check "console: bool sensor POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+srow=$(dbq "select concat(RTYPE,'|',USECASE,'|',CSPLIT,'|',ifnull(DELIMITER,'NULL'),'|',ifnull(OUTCOLS,'NULL')) from CONTENT.SENSORS where NAME='Deploy Bool Sensor';")
+check "bool sensor stores USECASE=0 and CSPLIT=0 despite posted checkboxes" \
+    $([ "$srow" = "bool|0|0|NULL|NULL" ]; echo $?) "got: $srow"
+BOOL_ID=$(dbq "select ID from CONTENT.SENSORS where NAME='Deploy Bool Sensor';")
+code=$(curl -k -s -o "$RUN/sensor-bool-edit.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=sensors&action=edit&id=$BOOL_ID")
+check "console: the bool sensor's edit form renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: the bool sensor's edit form disables the case and split options" \
+    $(grep -q 'id="case" name="case" disabled="disabled"' "$RUN/sensor-bool-edit.html" 2>/dev/null \
+        && grep -q 'id="split" name="split" onclick="toggleSplit()" disabled="disabled"' "$RUN/sensor-bool-edit.html" 2>/dev/null; echo $?)
 
 # A POST without the CSRF token is a forged cross-site submission: it is
 # rejected (err=csrf back to the form) and inserts nothing.
@@ -721,6 +797,12 @@ code=$(curl -k -s -o "$RUN/package-new.html" -w '%{http_code}' -b "$RUN/cookies"
 check "console: package create form renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
 check "console: the package form carries the CSRF token field" \
     $(grep -q "name=\"csrf\" value=\"$CSRF\"" "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the package form's cancel overlay asks to confirm with Go Back and Confirm" \
+    $(grep -q "message: 'Are you sure you want to cancel?'" "$RUN/package-new.html" 2>/dev/null \
+        && grep -q "label: 'Go Back'" "$RUN/package-new.html" 2>/dev/null \
+        && grep -q "label: 'Confirm'" "$RUN/package-new.html" 2>/dev/null \
+        && ! grep -q "Leave without saving them?" "$RUN/package-new.html" 2>/dev/null \
+        && ! grep -q "label: 'Leave'" "$RUN/package-new.html" 2>/dev/null; echo $?)
 check "console: the Add File buttons drive the shared file picker" \
     $(grep -q 'id="pkgfileinput" type="file"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "onclick=\"pkgFileAdd('Linux')\"" "$RUN/package-new.html" 2>/dev/null \
@@ -733,13 +815,60 @@ check "console: the Add File buttons drive the shared file picker" \
 check "console: the per-OS file buttons carry type=button (no accidental submit)" \
     $(grep -qF 'type="button" class="formgo" id="lfadd"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="lremove"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="ldownload"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="lremoveall"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="mfadd"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="mremove"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="mdownload"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="mremoveall"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="wfadd"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="wremove"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'type="button" class="formgo" id="wdownload"' "$RUN/package-new.html" 2>/dev/null \
         && grep -qF 'type="button" class="formgo" id="wremoveall"' "$RUN/package-new.html" 2>/dev/null; echo $?)
+# The top form fields tab in label order (Name, Description, Download
+# Timeout, Completion Timeout, Content Set, Category): the two-column
+# table's DOM order is Name, Download Timeout, Description, Completion
+# Timeout, Content Set, Category, so the fields carry explicit tabindex
+# values 1-8 (the sensor form's pattern); the rest of the form follows
+# its on-page order.
+tabflag=0
+grep -q 'name="pkgname" tabindex="1"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'name="pkgdesc" tabindex="2"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="timeout" name="timeout" tabindex="3"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="tint" name="tint" tabindex="4"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="dtimeout" name="dtimeout" tabindex="5"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="ctint" name="ctint" tabindex="6"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="contentset" name="contentset" tabindex="7"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+grep -q 'id="category" name="category" tabindex="8"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
+check "console: the package form's top fields tab in label order (tabindex 1-8)" "$tabflag"
+# The Add File / Remove All buttons sit under the Files select (the
+# select's own column), not in a row of their own below the panel: in
+# document order each OS's select precedes its Add File button, which
+# precedes that OS's Remove button (the old layout had Remove first).
+check "console: the Add File / Remove All buttons sit under the Files select" \
+    $(python3 - "$RUN/package-new.html" <<'EOF'
+import sys
+html = open(sys.argv[1]).read()
+ok = True
+for sel, add, rem in (('lfiles', 'lfadd', 'lremove'),
+                      ('mfiles', 'mfadd', 'mremove'),
+                      ('wfiles', 'wfadd', 'wremove')):
+    i_sel = html.find('id="%s"' % sel)
+    i_add = html.find('id="%s"' % add)
+    i_rem = html.find('id="%s"' % rem)
+    if not (0 <= i_sel < i_add < i_rem):
+        ok = False
+sys.exit(0 if ok else 1)
+EOF
+    echo $?)
+# The Download button (next to Remove) fetches the selected file's blob
+# from the repository download endpoint (api/file.php), which streams it
+# back as an attachment under the file's catalog name.
+check "console: the per-OS Download buttons fetch the blob from the download endpoint" \
+    $(grep -qF "onclick=\"pkgFileDownload('Linux')\"" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "onclick=\"pkgFileDownload('Mac')\"" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "onclick=\"pkgFileDownload('Windows')\"" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "/api/file.php?id=" "$RUN/package-new.html" 2>/dev/null; echo $?)
 check "console: the upload JS posts raw 4 MiB chunks to the upload API" \
     $(grep -qF "var CHUNK = 4 * 1024 * 1024" "$RUN/package-new.html" 2>/dev/null \
         && grep -qF "action=chunk&id=" "$RUN/package-new.html" 2>/dev/null; echo $?)
@@ -773,6 +902,16 @@ check "upload: the catalog row matches the uploaded file" \
     $([ "$(dbq "select concat(SHA256,'|',SIZE,'|',NAME,'|',VIA) from CONTENT.FILES where ID='$UPFILEID';")" = "$UPSHA|65537|pkgfile.bin|http" ]; echo $?)
 check "upload: the blob lives in the content-addressed store" \
     $([ -f "$ROOT/content/files/${UPSHA:0:2}/${UPSHA:2:2}/$UPSHA" ]; echo $?)
+# The create form's Download button: the repository download endpoint
+# (api/file.php) streams the blob back through nginx + php-fpm as an
+# attachment under the file's catalog name.
+code=$(curl -k -s -D "$RUN/filedl.hdr" -o "$RUN/filedl.bin" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/api/file.php?id=$UPFILEID")
+check "download: the endpoint streams the uploaded file (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "download: the body is the uploaded file byte-for-byte" \
+    $(cmp -s "$RUN/pkgfile.bin" "$RUN/filedl.bin"; echo $?)
+check "download: the disposition is an attachment under the catalog name" \
+    $(grep -qi '^content-disposition: attachment; filename="pkgfile.bin"' "$RUN/filedl.hdr" 2>/dev/null; echo $?)
 # Re-uploading identical content dedupes onto the existing catalog row.
 UPINIT2=$(curl -k -s -b "$RUN/cookies" -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
     -d '{"name":"pkgfile-copy.bin","size":65537}' "https://127.0.0.1:$WPORT/api/upload.php?action=init")
@@ -913,7 +1052,7 @@ check "console: the list row shows the OS icons from the package's files" \
 check "console: the list row shows the package size" \
     $(grep -qF '64 KB' "$RUN/packages.html" 2>/dev/null; echo $?)
 
-# The list header mirrors the Client Status table: displayed of total items,
+# The list header mirrors the Endpoint Status table: displayed of total items,
 # with an empty selection span that allCheck() fills with "(N Selected)".
 check "console: sensor list top row is displayed of total items with an empty selection span" \
     $(grep -q 'id="viscount"' "$RUN/sensors.html" 2>/dev/null \
@@ -926,7 +1065,7 @@ check "console: sensor list displayed count tracks the text filter" \
         && grep -qF "document.getElementById('viscount').textContent = visible" "$RUN/sensors.html" 2>/dev/null; echo $?)
 
 # The Packages list header carries the same displayed-of-total + selection
-# counters as the Sensors and Client Status tables. The row-wiring check
+# counters as the Sensors and Endpoint Status tables. The row-wiring check
 # needs a rendered row with no files (the create-form package above carries
 # one), so seed a fileless package directly in the database.
 dbq "insert into CONTENT.PACKAGES (NAME,DESCRIPTION,CSET,AUTHOR,CREATED) values ('Deploy Pkg Wiring','Package for the row-wiring checks',$CSET_ID,$AUTHOR_ID,now());"
@@ -946,6 +1085,203 @@ check "console: packages rows wire the checkbox to row highlight + selection cou
     $(grep -qF 'function rowHighlight(idnum)' "$RUN/packages.html" 2>/dev/null \
         && grep -qF 'onclick="rowHighlight(' "$RUN/packages.html" 2>/dev/null \
         && grep -qF '); pkgAllCheck();"' "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: packages Delete Selected confirms via the overlay and posts to the delete endpoint" \
+    $(grep -qF 'id="delete"' "$RUN/packages.html" 2>/dev/null \
+        && grep -qF "pkgDeleteBtn.addEventListener('click'" "$RUN/packages.html" 2>/dev/null \
+        && grep -qF '/api/packages.php?action=delete' "$RUN/packages.html" 2>/dev/null \
+        && grep -qF "LuminumOverlay.show" "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: packages Delete Selected enables with the selection" \
+    $(grep -qF "del.disabled = n > 0 ? false : 'disabled'" "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: packages Create Date column is wide enough for the date (165px)" \
+    $(grep -qF '<col style="width: 32px;"><col><col><col style="width: 95px;"><col style="width: 75px;"><col style="width: 75px;"><col style="width: 165px;"><col style="width: 150px;"><col style="width: 120px;"></colgroup>' "$RUN/packages.html" 2>/dev/null; echo $?)
+# The wiring package was never modified: Last Modification reads "Never"
+# and the Modified By cell is blank (not a second "Never").
+check "console: packages Modified By is blank when Last Modification is Never" \
+    $(grep -qE '>Never</td><td id="[0-9]+I" style="background-color: #494a69; font-weight: normal;"></td>' "$RUN/packages.html" 2>/dev/null; echo $?)
+
+# Delete Selected end to end (api/packages.php POST ?action=delete): the
+# fileless wiring package is unassigned to any action, so the delete
+# removes the row and reports it.
+PKG_WIRING_ID=$(dbq "select ID from CONTENT.PACKAGES where NAME='Deploy Pkg Wiring';")
+code=$(curl -k -s -o "$RUN/pkgdel.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    --data "{\"ids\": [$PKG_WIRING_ID]}" "https://127.0.0.1:$WPORT/api/packages.php?action=delete")
+check "console: package delete endpoint accepts the admin session (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$RUN/pkgdel.json" 2>/dev/null)"
+check "console: the delete response reports the package deleted and nothing blocked" \
+    $(python3 -c "
+import json, sys
+d = json.load(open('$RUN/pkgdel.json'))
+sys.exit(0 if d['ok'] and [x['id'] for x in d['deleted']] == [$PKG_WIRING_ID] and d['blocked'] == [] and d['notfound'] == [] else 1)
+" 2>/dev/null; echo $?)
+check "console: the deleted package row is gone" \
+    $([ "$(dbq "select count(*) from CONTENT.PACKAGES where ID = $PKG_WIRING_ID;")" = "0" ]; echo $?)
+
+# --- package edit form (admin/packages.php action=edit) + revisions ----------
+# The Edit Selected button opens the create form pre-filled with the selected
+# package's stored values (the "Deploy Test Package" created above). A valid
+# edit updates the row, stamps MODIFIED/EDITOR, and snapshots the pre-edit
+# state into PACKAGEHISTORY (+PACKAGEHISTORYFILES); the Revisions select
+# lists the prior revisions and the retention count (PKGREVS) prunes the
+# oldest beyond the cap.
+PKG_EDIT_ID=$(dbq "select ID from CONTENT.PACKAGES where NAME='Deploy Test Package';")
+code=$(curl -k -s -o "$RUN/package-edit.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages&action=edit&id=$PKG_EDIT_ID")
+check "console: package edit form renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: edit form title is Edit Package" \
+    $(grep -qF '<h1>Edit Package</h1>' "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form carries the hidden packageid" \
+    $(grep -qF "name=\"packageid\" value=\"$PKG_EDIT_ID\"" "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-fills the name" \
+    $(grep -qF 'name="pkgname" tabindex="1" style="width: 400px;" maxlength="128" value="Deploy Test Package"' "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-fills the description" \
+    $(grep -qF 'name="pkgdesc" tabindex="2" style="width: 400px;" maxlength="128" value="End-to-end package created by the deploy test"' "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-fills the download timeout (2 min)" \
+    $(grep -qF 'id="timeout" name="timeout" tabindex="3" type="text" style="width: 30px;" value="2"' "$RUN/package-edit.html" 2>/dev/null \
+        && grep -q '<option value="min" selected="selected">' "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-fills the completion timeout (5 min)" \
+    $(grep -qF 'id="dtimeout" name="dtimeout" tabindex="5" type="text" style="width: 30px;" value="5"' "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-selects the package's content set" \
+    $(grep -qF "value=\"$CSET_ID\" selected=\"selected\"" "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: edit form payload carries the stored per-OS state and file" \
+    $(grep -qF 'var editData = ' "$RUN/package-edit.html" 2>/dev/null \
+        && grep -qF 'pkgfile.bin' "$RUN/package-edit.html" 2>/dev/null; echo $?)
+check "console: create form has no Revisions select" \
+    $(! grep -q 'id="revisions"' "$RUN/package-new.html" 2>/dev/null; echo $?)
+
+# A valid edit updates the row, stamps MODIFIED/EDITOR, and snapshots the
+# pre-edit state as revision 1 (with its file attachment).
+code=$(curl -k -s -D "$RUN/pkg-edit-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "packageid=$PKG_EDIT_ID" \
+    --data-urlencode "pkgname=Deploy Test Package" \
+    --data-urlencode "pkgdesc=Edited by the deploy test" \
+    --data-urlencode "timeout=45" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=echo edit-probe-42" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: valid package edit POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "console: edit POST redirected to the plain list" \
+    $(grep -qi "Location:.*view=packages" "$RUN/pkg-edit-post.hdr" 2>/dev/null \
+        && ! grep -qi "action=edit" "$RUN/pkg-edit-post.hdr" 2>/dev/null; echo $?)
+check "package row updated with the posted fields" \
+    $([ "$(dbq "select if(DESCRIPTION='Edited by the deploy test' and DOWNLOADTIMEOUT='45S' and COMPLETIONTIMEOUT='5M' and LSCRIPT='echo edit-probe-42' and MODIFIED is not null and EDITOR='$AUTHOR_ID','yes','no') from CONTENT.PACKAGES where ID='$PKG_EDIT_ID';")" = "yes" ]; echo $?)
+check "edit did not add a second row" \
+    $([ "$(dbq "select count(*) from CONTENT.PACKAGES where NAME='Deploy Test Package';")" = "1" ]; echo $?)
+check "edit snapshotted the pre-edit state as revision 1" \
+    $([ "$(dbq "select if(NAME='Deploy Test Package' and DESCRIPTION='End-to-end package created by the deploy test' and DOWNLOADTIMEOUT='2M' and LSCRIPT='/bin/sh ./' and TIMESTAMP is not null and EDITOR='$AUTHOR_ID','yes','no') from CONTENT.PACKAGEHISTORY where ID='$PKG_EDIT_ID' and REV=1;")" = "yes" ]; echo $?)
+check "revision 1 carries the pre-edit file attachment" \
+    $([ "$(dbq "select if(OS='Linux' and FILEID='$UPFILEID' and PATH='pkgfile.bin','yes','no') from CONTENT.PACKAGEHISTORYFILES where ID='$PKG_EDIT_ID' and REV=1;")" = "yes" ]; echo $?)
+check "PACKAGEHISTORY carries the PACKAGE_REV unique key" \
+    $([ "$(dbq "select count(*) from information_schema.STATISTICS where TABLE_SCHEMA='CONTENT' and TABLE_NAME='PACKAGEHISTORY' and INDEX_NAME='PACKAGE_REV' and NON_UNIQUE=0;")" = "2" ]; echo $?)
+
+# A second edit snapshots the intermediate state as revision 2.
+code=$(curl -k -s -D "$RUN/pkg-edit2-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "packageid=$PKG_EDIT_ID" \
+    --data-urlencode "pkgname=Deploy Test Package" \
+    --data-urlencode "pkgdesc=Edited twice by the deploy test" \
+    --data-urlencode "timeout=45" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=echo edit-probe-43" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: second edit POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "second edit snapshotted the intermediate state as revision 2" \
+    $([ "$(dbq "select if(DESCRIPTION='Edited by the deploy test' and LSCRIPT='echo edit-probe-42','yes','no') from CONTENT.PACKAGEHISTORY where ID='$PKG_EDIT_ID' and REV=2;")" = "yes" ]; echo $?)
+
+# The edit form now offers the prior revisions: the multi-line Revisions
+# select lists each snapshot's datetime (newest first) and the embedded
+# payload carries the old commands so a selection loads them without a
+# round trip.
+code=$(curl -k -s -o "$RUN/package-edit-rev.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages&action=edit&id=$PKG_EDIT_ID")
+check "console: edit form with history renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: Revisions label is bold with a line break" \
+    $(grep -qF '<span style="color: #444; font-weight: bold;">Revisions:</span><br>' "$RUN/package-edit-rev.html" 2>/dev/null; echo $?)
+check "console: Revisions select lists both prior revisions' datetimes" \
+    $(grep -q 'id="revisions"' "$RUN/package-edit-rev.html" 2>/dev/null \
+        && grep -q 'size="5"' "$RUN/package-edit-rev.html" 2>/dev/null \
+        && grep -qE 'value="2">[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}<' "$RUN/package-edit-rev.html" 2>/dev/null \
+        && grep -qE 'value="1">[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}<' "$RUN/package-edit-rev.html" 2>/dev/null; echo $?)
+check "console: Revisions select leads with the Current option" \
+    $(grep -A1 'value="Current"' "$RUN/package-edit-rev.html" 2>/dev/null | grep -q 'value="2">'; echo $?)
+modts=$(dbq "select MODIFIED from CONTENT.PACKAGES where ID='$PKG_EDIT_ID';")
+check "console: Current option is selected by default and shows the current datetime" \
+    $(grep -qF "value=\"Current\" selected=\"selected\">Current ($modts)</option>" "$RUN/package-edit-rev.html" 2>/dev/null; echo $?) "modts=[$modts]"
+check "console: revision payload carries the pre-edit command" \
+    $(grep -q 'revisionData' "$RUN/package-edit-rev.html" 2>/dev/null \
+        && grep -q 'echo edit-probe-42' "$RUN/package-edit-rev.html" 2>/dev/null; echo $?)
+
+# Enforce the retention count: set PKGREVS to 2, do a third edit, and verify
+# only the two newest revisions survive (the oldest is pruned, with its file
+# attachments).
+dbq "update SYSTEM.CONFIG set CVAL='2' where CKEY='PKGREVS';"
+code=$(curl -k -s -D "$RUN/pkg-edit3-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "packageid=$PKG_EDIT_ID" \
+    --data-urlencode "pkgname=Deploy Test Package" \
+    --data-urlencode "pkgdesc=Edited three times by the deploy test" \
+    --data-urlencode "timeout=45" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=echo edit-probe-44" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: third edit POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "retention: only the two newest revisions survive (PKGREVS=2)" \
+    $([ "$(dbq "select group_concat(REV order by REV) from CONTENT.PACKAGEHISTORY where ID='$PKG_EDIT_ID';")" = "2,3" ]; echo $?)
+check "retention: the pruned revision's file attachments are removed" \
+    $([ "$(dbq "select count(*) from CONTENT.PACKAGEHISTORYFILES where ID='$PKG_EDIT_ID' and REV=1;")" = "0" ]; echo $?)
+# History disabled (PKGREVS=0): the edit still applies, but no revision is
+# snapshotted.
+dbq "update SYSTEM.CONFIG set CVAL='0' where CKEY='PKGREVS';"
+code=$(curl -k -s -D "$RUN/pkg-edit4-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "packageid=$PKG_EDIT_ID" \
+    --data-urlencode "pkgname=Deploy Test Package" \
+    --data-urlencode "pkgdesc=Edited with history disabled" \
+    --data-urlencode "timeout=45" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "dtimeout=5" \
+    --data-urlencode "ctint=min" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lscript=echo edit-probe-45" \
+    --data-urlencode "lfiles[]=$UPFILEID" \
+    "https://127.0.0.1:$WPORT/admin/packages.php")
+check "console: fourth edit (history disabled) POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "history disabled: the edit applies but no revision is snapshotted (PKGREVS=0)" \
+    $([ "$(dbq "select if(DESCRIPTION='Edited with history disabled' and LSCRIPT='echo edit-probe-45','yes','no') from CONTENT.PACKAGES where ID='$PKG_EDIT_ID';")" = "yes" ] \
+        && [ "$(dbq "select count(*) from CONTENT.PACKAGEHISTORY where ID='$PKG_EDIT_ID';")" = "2" ]; echo $?)
+dbq "update SYSTEM.CONFIG set CVAL='5' where CKEY='PKGREVS';"
+
+# The list's Edit Selected button: enabled only for a single selection, and
+# opens the edit form for the selected package.
+code=$(curl -k -s -o "$RUN/packages.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages")
+check "console: packages Edit Selected button is present" \
+    $(grep -qF 'id="modify"' "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: packages Edit Selected enables only for a single selection" \
+    $(grep -qF "mod.disabled = (n === 1) ? false : 'disabled'" "$RUN/packages.html" 2>/dev/null; echo $?)
+check "console: packages Edit Selected opens the edit form for the selected package" \
+    $(grep -qF "pkgModifyBtn.addEventListener('click'" "$RUN/packages.html" 2>/dev/null \
+        && grep -qF "view=packages&action=edit&id=" "$RUN/packages.html" 2>/dev/null; echo $?)
 
 # The Content Sets list carries the same displayed-of-total + selection
 # counters, and its Sensors/Packages columns must count the set's content
@@ -1191,7 +1527,7 @@ code=$(curl -k -s -o "$RUN/sensor-edit-x.html" -w '%{http_code}' -b "$RUN/cookie
     "https://127.0.0.1:$WPORT/index.php?view=sensors&action=edit&id=$SENSOR_X")
 check "console: edit form for the edit-test sensor renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
 check "console: edit form pre-fills the minute timeout and number rtype" \
-    $(grep -qF 'id="timeout" name="timeout" type="text" style="width: 30px;" value="2"' "$RUN/sensor-edit-x.html" 2>/dev/null \
+    $(grep -qF 'id="timeout" name="timeout" tabindex="3" type="text" style="width: 30px;" value="2"' "$RUN/sensor-edit-x.html" 2>/dev/null \
         && grep -q '<option value="min" selected="selected">' "$RUN/sensor-edit-x.html" 2>/dev/null \
         && grep -q '<option value="number" selected="selected">' "$RUN/sensor-edit-x.html" 2>/dev/null; echo $?)
 check "console: edit form editor payload carries the stored script" \
@@ -1943,6 +2279,13 @@ check "console: saved choices re-render selected (hybrid, Required, 30 hour)" \
         && grep -q 'value="hour" selected="selected"' "$RUN/serveropts2.html" 2>/dev/null; echo $?)
 check "console: saved content sets re-render selected" \
     $(grep -q "value=\"$CSET_ID\" selected=\"selected\"" "$RUN/serveropts2.html" 2>/dev/null; echo $?)
+# The saved "Default Content Set for new Packages" (DEFPKGSET) is
+# preselected in the package create form's content set dropdown.
+code=$(curl -k -s -o "$RUN/package-new-defset.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages&action=new")
+check "console: package create form re-renders after the default set save (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: the package form preselects the default content set (DEFPKGSET)" \
+    $(grep -q "value=\"$CSET_ID\" selected=\"selected\"" "$RUN/package-new-defset.html" 2>/dev/null; echo $?)
 check "console: complexity checkboxes re-render checked" \
     $(grep -q 'id="pwdcase" name="pwdcase" type="checkbox" checked="checked"' "$RUN/serveropts2.html" 2>/dev/null \
         && grep -q 'id="pwdspec" name="pwdspec" type="checkbox" checked="checked"' "$RUN/serveropts2.html" 2>/dev/null; echo $?)
@@ -2032,7 +2375,7 @@ check "database: markup-breaking email not stored" \
 # Restore the seeded UTIMEOUT: the inactivity section below verifies the 15M
 # deadline stamping, and a page load re-stamps the deadline from the value.
 dbq "update SYSTEM.CONFIG set CVAL = '15M' where CKEY = 'UTIMEOUT';"
-curl -k -s -o /dev/null -b "$RUN/cookies" "https://127.0.0.1:$WPORT/index.php?view=clientstatus"
+curl -k -s -o /dev/null -b "$RUN/cookies" "https://127.0.0.1:$WPORT/index.php?view=endpointstatus"
 
 # --- inactivity session timeout ----------------------------------------------
 # Login must stamp the deadline from the UTIMEOUT server option (seeded 15M),
@@ -2070,7 +2413,7 @@ assert isinstance(data.get("now"), int) and data["now"] > 0, "now missing"
 EOF
 check "api: touch.php reports ok/expires/now" $? "see $RUN/touch.json"
 
-# Background API polling must NOT refresh the deadline: the Client Status
+# Background API polling must NOT refresh the deadline: the Endpoint Status
 # table polls /api/clients.php every 5 seconds, and that is what used to
 # hold idle sessions alive.
 before=$(dbq "select unix_timestamp(EXPIRES) from AUTH.SESSION;")
@@ -2083,7 +2426,7 @@ check "api: polling clients.php does not extend the deadline" \
 # A page load IS activity and refreshes the deadline.
 before=$(dbq "select unix_timestamp(EXPIRES) from AUTH.SESSION;")
 sleep 2
-curl -k -s -o /dev/null -b "$RUN/cookies" "https://127.0.0.1:$WPORT/index.php?view=clientstatus"
+curl -k -s -o /dev/null -b "$RUN/cookies" "https://127.0.0.1:$WPORT/index.php?view=endpointstatus"
 after=$(dbq "select unix_timestamp(EXPIRES) from AUTH.SESSION;")
 check "console: page load refreshes the deadline" $([ "$after" -gt "$before" ]; echo $?) \
     "before=$before after=$after"
@@ -2095,7 +2438,7 @@ code=$(curl -k -s -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/api/clients.php")
 check "api: expired session rejected (401)" $([ "$code" = "401" ]; echo $?) "got: $code"
 code=$(curl -k -s -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
-    "https://127.0.0.1:$WPORT/index.php?view=clientstatus")
+    "https://127.0.0.1:$WPORT/index.php?view=endpointstatus")
 check "console: expired session bounced to login (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
 check "console: expired session row removed" \
     $([ "$(dbq "select count(*) from AUTH.SESSION;")" -eq 0 ]; echo $?)
