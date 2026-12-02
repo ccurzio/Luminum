@@ -153,6 +153,10 @@ In order to be accountable to the community - but more importantly to myself - I
 |&#10003;|**Completed**  |DBPASS         |                           |The password for the "Luminum" database account                                  |
 |&#10003;|**Completed**  |LADDR          |                           |The IP address to be used by the network listener                                |
 |&#10003;|**Completed**  |LPORT          |10465                      |Port number for the network listener                                             |
+| --     |Not Started    |MPORT          |8883                       |Port number for the MQTT Control Channel                                         |
+| --     |Not Started    |IPORT          |10704                      |Port number for the Client Data Channel                                          |
+| --     |Not Started    |PPORT          |10464                      |Port number for the P2P Data Channel                                             |
+| --     |Not Started    |DCPORT         |10550                      |Port number for Client Direct Connect                                            |
 |&#10003;|**Completed**  |WADDR          |                           |The IP address to be used by the HTTPS Web Console                               |
 |&#10003;|**Completed**  |WPORT          |443                        |Port number for access to the HTTPS Web Console                                  |
 
@@ -410,12 +414,10 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Base UI Framework           |Create the consistent foundational elements for the web user interface                  |
-|&#9654; |*In Progress*  |Include Architecture        |Rebuild include system for user interface code block elements                           |
+|&#10003;|**Completed**  |Include Architecture        |Rebuild include system for user interface code block elements                           |
 |&#10003;|**Completed**  |Console Header              |Dynamic UI header with logo and dropdown menus                                          |
 |&#10003;|**Completed**  |Console Footer              |Dynamic UI footer with session and system information                                   |
-|&#9654; |*In Progress*  |Table Generation Functions  |Functions to automatically generate HTML tables on-demand                               |
-| --     |Not Started    |Form Generation Functions   |Functions to automatically generate HTML forms on-demand                                |
-| --     |Not Started    |Element Generation Functions|Functions to automatically generate HTML elements on-demand                             |
+|&#10003;|**Completed**  |Table Generation Functions  |Functions to automatically generate HTML tables on-demand                               |
 |&#10003;|**Completed**  |Invalid Input Highlight     |Create stylesheet definitions highlighting fields with invalid values                   |
 |&#10003;|**Completed**  |Overlay Message             |Display a forced-focus message window above a full-screen overlay                       |
 |&#10003;|**Completed**  |Lumy Menus                  |Dynamically inject UI navigation header options for enabled Lumy modules                |
