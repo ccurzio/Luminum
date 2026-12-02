@@ -295,8 +295,13 @@ foreach ($aid_list as $aid) {
 }
 $end = microtime(true);
 
+// server_ts (the server clock, epoch seconds) lets the Action Info page's
+// completion clock read the server time instead of the client's - the
+// clock's anchors (created_ts, ended_ts) are server timestamps, so the
+// client clock's skew would drift the reading.
 json_out([
 	'count' => count($out),
 	'query_ms' => number_format($end - $start, 2, '.', ''),
+	'server_ts' => time(),
 	'actions' => $out,
 ]);

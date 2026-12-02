@@ -277,9 +277,12 @@ function cstatusDeploy() {
 }
 
 // Confirm the deploy dialog: queue one deploy command per selected UID (the
-// fan-out the single-endpoint grant requires), then clear the selection and
-// refresh the table. A per-UID failure (e.g. the package has no files for
-// that endpoint's OS) is counted and reported; the rest still queue.
+// fan-out the single-endpoint grant requires). Once the queueing settles,
+// the page redirects to the Action Info details page for the deploy (the
+// shared batch id is the action id) so the deployer watches the progress
+// there; only when every UID failed (no action exists) does the page stay
+// and report the failure. A per-UID failure (e.g. the package has no files
+// for that endpoint's OS) is counted; the rest still queue.
 // A UUIDv4 for the deploy's shared action id (crypto.randomUUID on a secure
 // origin, with a RFC 4122 v4 fallback for anything older).
 function cstatusUuid4() {
@@ -318,17 +321,23 @@ function cstatusDeployConfirm(uids, goBtn) {
 		}).catch(function () { failed++; }).then(function () {
 			pending--;
 			if (pending > 0) { return; }
-			if (overlay) { overlay.style.display = 'none'; }
-			uids.forEach(function (u) { delete cstatusState.selected[u]; });
-			if (failed > 0) {
+			if (failed === uids.length) {
+				// Nothing queued: no action exists to watch, so stay here
+				// and report the failure.
+				if (overlay) { overlay.style.display = 'none'; }
+				uids.forEach(function (u) { delete cstatusState.selected[u]; });
 				LuminumOverlay.show({
 					title: 'Deploy',
 					message: failed + ' of ' + uids.length + ' endpoint(s) could not be queued for deploy.',
 					buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
 				});
+				cstatusApply();
+				if (cstatusPoll) { cstatusPoll.refresh(); }
+				return;
 			}
-			cstatusApply();
-			if (cstatusPoll) { cstatusPoll.refresh(); }
+			// At least one endpoint queued: the deploy is one action (the
+			// shared batch id) - go straight to its Action Info page.
+			window.location.href = '/index.php?view=actioninfo&action=' + encodeURIComponent(batch);
 		});
 	});
 }
