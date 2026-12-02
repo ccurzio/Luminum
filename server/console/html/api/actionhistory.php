@@ -28,7 +28,7 @@
 // any TIMEDOUT is Expired, any FETCHING is Downloading, any VERIFYING is
 // Running, all DONE is Completed. The action's own status is derived from
 // the endpoint statuses: New (every command still PENDING - nothing
-// published), Complete (every endpoint terminal), Open otherwise. The
+// published), Closed (every endpoint terminal), Open otherwise. The
 // history list additionally carries the legacy five-state status (DONE /
 // FAILED / TIMEDOUT / IN PROGRESS / PENDING) for the Action History table.
 //
@@ -234,7 +234,7 @@ foreach ($aid_list as $aid) {
 	$all_terminal = count(array_diff($estates, ['Completed', 'Failed', 'Expired'])) === 0;
 	$all_pending = count(array_filter($all, function ($r) { return $r['STATUS'] !== 'PENDING'; })) === 0;
 	$no_reports = count(array_filter($all, function ($r) use ($transfers) { return isset($transfers[$r['QID']]); })) === 0;
-	if ($all_terminal) { $actionstatus = 'Complete'; }
+	if ($all_terminal) { $actionstatus = 'Closed'; }
 	elseif ($all_pending && $no_reports) { $actionstatus = 'New'; }
 	else { $actionstatus = 'Open'; }
 	if (in_array('Failed', $estates, true)) { $status = 'FAILED'; }

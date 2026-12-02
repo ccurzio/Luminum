@@ -441,7 +441,7 @@ assert rr not in aids, "re-route must be folded under the original, not a separa
 a = next(x for x in data["actions"] if x["action"] == root)
 assert a["reroutes"] == 1, a
 assert a["status"] == "DONE", a
-assert a["actionstatus"] == "Complete", a
+assert a["actionstatus"] == "Closed", a
 assert a["source"] == 0, a
 assert a["ended"] is not None, a
 assert len(a["endpointlist"]) == 1 and a["endpointlist"][0]["status"] == "Completed", a

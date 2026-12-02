@@ -266,7 +266,7 @@ function aiSetFooter(prefix, seconds) {
 }
 
 function aiTick() {
-	if (aiAction && aiAction.actionstatus !== 'Complete' && aiAction.created_ts) {
+	if (aiAction && aiAction.actionstatus !== 'Closed' && aiAction.created_ts) {
 		aiSetFooter('Action Running...', Math.max(0, aiServerNow() - aiAction.created_ts));
 	}
 }
@@ -296,16 +296,16 @@ function aiRender(data) {
 		aiBars(aiAction);
 	}
 	aiApply();
-	// The clock runs while the action is not complete (every endpoint
-	// terminal - including a full timeout - is Complete) and stops with the
+	// The clock runs while the action is not closed (every endpoint
+	// terminal - including a full timeout - is Closed) and stops with the
 	// total duration once it is. An unknown action id (no action served)
 	// leaves the clock idle.
 	if (!aiAction) { aiStopClock(); }
-	else if (aiAction.actionstatus === 'Complete') { aiStopClock(); }
+	else if (aiAction.actionstatus === 'Closed') { aiStopClock(); }
 	else { aiStartClock(); }
-	// The cadence: one second while the action is not complete (the rows and
+	// The cadence: one second while the action is not closed (the rows and
 	// bars move as the progress reports land), five seconds once it is.
-	aiPoll.setInterval(aiAction && aiAction.actionstatus === 'Complete' ? 5000 : 1000);
+	aiPoll.setInterval(aiAction && aiAction.actionstatus === 'Closed' ? 5000 : 1000);
 }
 
 // --- the manual refresh button ---------------------------------------------
