@@ -23,6 +23,16 @@ function luminum_format_bytes($bytes, $decimals = 1) {
 	return rtrim(rtrim(number_format($bytes / pow($k, $i), $dm), '0'), '.') . ' ' . $sizes[$i];
 }
 
+// Split a stored timeout value ("30S"/"2M") back into the form's timeout
+// number + unit select values (the validator joins them the same way).
+// Returns null for anything that does not match the stored format.
+function luminum_package_timeout_parts($timeout) {
+	if (!is_string($timeout) || !preg_match('/^([1-9][0-9]{0,2})([SM])$/', $timeout, $m)) {
+		return null;
+	}
+	return ['num' => $m[1], 'unit' => $m[2] === 'M' ? 'min' : 'sec'];
+}
+
 // Validate the create-package POST (the form in admin/packages.php).
 // Returns ['ok' => true, 'package' => <normalized fields>] on success or
 // ['ok' => false, 'err' => <code>] on the first failure. The codes are:

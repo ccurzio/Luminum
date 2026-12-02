@@ -150,6 +150,19 @@ ok('format_bytes: kb decimal', luminum_format_bytes(1536) === '1.5 KB');
 ok('format_bytes: mb', luminum_format_bytes(1048576) === '1 MB');
 ok('format_bytes: gb', luminum_format_bytes(1073741824) === '1 GB');
 
+// --- luminum_package_timeout_parts ------------------------------------------
+ok('timeout_parts: 2M -> min', luminum_package_timeout_parts('2M') === ['num' => '2', 'unit' => 'min']);
+ok('timeout_parts: 30S -> sec', luminum_package_timeout_parts('30S') === ['num' => '30', 'unit' => 'sec']);
+ok('timeout_parts: 5M -> min', luminum_package_timeout_parts('5M') === ['num' => '5', 'unit' => 'min']);
+ok('timeout_parts: 999M -> min', luminum_package_timeout_parts('999M') === ['num' => '999', 'unit' => 'min']);
+ok('timeout_parts: 1S -> sec', luminum_package_timeout_parts('1S') === ['num' => '1', 'unit' => 'sec']);
+ok('timeout_parts: 0M rejected', luminum_package_timeout_parts('0M') === null);
+ok('timeout_parts: 1000M rejected', luminum_package_timeout_parts('1000M') === null);
+ok('timeout_parts: 007M rejected', luminum_package_timeout_parts('007M') === null);
+ok('timeout_parts: abc rejected', luminum_package_timeout_parts('abc') === null);
+ok('timeout_parts: empty rejected', luminum_package_timeout_parts('') === null);
+ok('timeout_parts: null rejected', luminum_package_timeout_parts(null) === null);
+
 // --- error messages ---------------------------------------------------------
 foreach (['name', 'desc', 'timeout', 'cset', 'category', 'os', 'file', 'dupname', 'save', 'csrf'] as $code) {
     $msg = luminum_package_error_message($code);

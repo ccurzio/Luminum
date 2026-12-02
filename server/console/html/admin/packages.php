@@ -2,14 +2,17 @@
 require_once __DIR__ . '/packagemap.php';
 
 //
-// Package create form POST handler. The form (view=packages&action=new)
-// posts directly to /admin/packages.php, so this branch bootstraps the
-// session and DB on its own (the index.php include path is GET only),
-// validates the payload (admin/packagemap.php), inserts the package into
-// CONTENT.PACKAGES with its PKGFILES attachments, and redirects back to
-// the list (PRG). Validation failures redirect to the form with
-// ?err=<code>, which shows the error in the overlay popup (LuminumOverlay
-// in layout/session.js).
+// Package create/edit form POST handler. The form (view=packages&action=new
+// or action=edit) posts directly to /admin/packages.php, so this branch
+// bootstraps the session and DB on its own (the index.php include path is
+// GET only) and validates the payload (admin/packagemap.php). Create
+// inserts the package into CONTENT.PACKAGES with its PKGFILES attachments;
+// edit (a hidden packageid) snapshots the pre-edit state into
+// CONTENT.PACKAGEHISTORY (+PACKAGEHISTORYFILES), enforces the PKGREVS
+// retention count, updates the row, and replaces the attachments. Both
+// redirect back to the list (PRG). Validation failures redirect to the
+// form with ?err=<code>, which shows the error in the overlay popup
+// (LuminumOverlay in layout/session.js).
 //
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 	require_once __DIR__ . '/../layout/db.php';
@@ -30,15 +33,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 		header('Location: /index.php?view=packages');
 		exit;
 	}
+	// Edit mode: the form posts a hidden packageid when it was opened from
+	// the list's Edit Selected button. The same validator applies, and
+	// failure redirects go back to the edit form for that package.
+	$editid = (isset($_POST['packageid']) && is_string($_POST['packageid']) && preg_match('/^[1-9][0-9]*$/', $_POST['packageid'])) ? (int)$_POST['packageid'] : null;
+	$back = $editid !== null ? 'edit&id=' . $editid : 'new';
 	// CSRF gate: the form posts the session's token in a hidden field; a
 	// POST without it is a forged cross-site submission.
 	if (!luminum_csrf_valid()) {
-		header('Location: /index.php?view=packages&action=new&err=csrf');
+		header('Location: /index.php?view=packages&action=' . $back . '&err=csrf');
 		exit;
 	}
 	$v = luminum_validate_package_create($_POST);
 	if (!$v['ok']) {
-		header('Location: /index.php?view=packages&action=new&err=' . $v['err']);
+		header('Location: /index.php?view=packages&action=' . $back . '&err=' . $v['err']);
 		exit;
 	}
 	$p = $v['package'];
@@ -49,19 +57,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 	// unique, and every attached file must exist in the repository catalog.
 	$cq = mysqli_query($db, "select ID from SETS where ID = " . (int)$p['CSET']);
 	if (!$cq || mysqli_num_rows($cq) === 0) {
-		header('Location: /index.php?view=packages&action=new&err=cset');
+		header('Location: /index.php?view=packages&action=' . $back . '&err=cset');
 		exit;
 	}
 	if ($p['CATEGORY'] !== null) {
 		$qq = mysqli_query($db, "select ID from CATEGORIES where ID = " . (int)$p['CATEGORY'] . " and CSID = " . (int)$p['CSET']);
 		if (!$qq || mysqli_num_rows($qq) === 0) {
-			header('Location: /index.php?view=packages&action=new&err=category');
+			header('Location: /index.php?view=packages&action=' . $back . '&err=category');
 			exit;
 		}
 	}
-	$nq = mysqli_query($db, "select ID from PACKAGES where NAME = '" . $eg($p['NAME']) . "'");
+	// A duplicate name is rejected (an edit is not a duplicate of its own
+	// current name).
+	$nq = mysqli_query($db, "select ID from PACKAGES where NAME = '" . $eg($p['NAME']) . "'" . ($editid !== null ? " and ID != $editid" : ""));
 	if ($nq && mysqli_num_rows($nq) > 0) {
-		header('Location: /index.php?view=packages&action=new&err=dupname');
+		header('Location: /index.php?view=packages&action=' . $back . '&err=dupname');
 		exit;
 	}
 	// The attached files (all OSes): their names are the PKGFILES install
@@ -79,12 +89,99 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 		$filemap[(int)$frow['ID']] = $frow;
 	}
 	if (count($filemap) !== count($allfiles)) {
-		header('Location: /index.php?view=packages&action=new&err=file');
+		header('Location: /index.php?view=packages&action=' . $back . '&err=file');
 		exit;
 	}
 	$size = 0;
 	foreach ($filemap as $frow) {
 		$size += (int)$frow['SIZE'];
+	}
+	if ($editid !== null) {
+		// The package must exist (a stale edit form for a deleted package
+		// bounces to the list).
+		$xq = mysqli_query($db, "select ID from PACKAGES where ID = $editid");
+		if (!$xq || mysqli_num_rows($xq) === 0) {
+			header('Location: /index.php?view=packages');
+			exit;
+		}
+		$sv = function ($x) use ($eg) { return $x === null ? 'null' : "'" . $eg($x) . "'"; };
+		// The retention count (SYSTEM.CONFIG PKGREVS): 0/absent disables
+		// history (no snapshot is taken), > 0 keeps the newest N revisions.
+		$keep = 0;
+		$kq = mysqli_query($db, "select CVAL from SYSTEM.CONFIG where CKEY = 'PKGREVS'");
+		if ($kq && ($krow = $kq->fetch_assoc()) !== null && ctype_digit($krow['CVAL'])) { $keep = (int)$krow['CVAL']; }
+		if ($keep > 0) {
+			// Revision history: snapshot the pre-edit state into
+			// PACKAGEHISTORY (REV = the next number for this package) and its
+			// file attachments into PACKAGEHISTORYFILES before the UPDATE
+			// applies the new values, so the edit form's Revisions select can
+			// roll the package back to any prior version.
+			$nextrev = 1;
+			$revq = mysqli_query($db, "select COALESCE(MAX(REV), 0) from PACKAGEHISTORY where ID = $editid");
+			if ($revq && ($rrow = $revq->fetch_row()) !== null) { $nextrev = (int)$rrow[0] + 1; }
+			$curq = mysqli_query($db, "select NAME,DESCRIPTION,DOWNLOADTIMEOUT,COMPLETIONTIMEOUT,CSET,CATEGORY,SIZE,MAC,LIN,WIN,MSCRIPT,LSCRIPT,WSCRIPT from PACKAGES where ID = $editid");
+			if ($curq && ($crow = $curq->fetch_assoc()) !== null) {
+				$revins = "insert into PACKAGEHISTORY (ID,REV,NAME,DESCRIPTION,DOWNLOADTIMEOUT,COMPLETIONTIMEOUT,CSET,CATEGORY,SIZE,MAC,LIN,WIN,MSCRIPT,LSCRIPT,WSCRIPT,TIMESTAMP,EDITOR) values ("
+					. $editid . "," . $nextrev . ",'" . $eg($crow['NAME']) . "','" . $eg($crow['DESCRIPTION']) . "','" . $eg($crow['DOWNLOADTIMEOUT']) . "','" . $eg($crow['COMPLETIONTIMEOUT']) . "',"
+					. (int)$crow['CSET'] . "," . ($crow['CATEGORY'] === null ? 'null' : (int)$crow['CATEGORY']) . ",'" . $eg($crow['SIZE']) . "',"
+					. (int)$crow['MAC'] . "," . (int)$crow['LIN'] . "," . (int)$crow['WIN'] . ","
+					. $sv($crow['MSCRIPT']) . "," . $sv($crow['LSCRIPT']) . "," . $sv($crow['WSCRIPT']) . ",now()," . (int)$urow['ID'] . ")";
+				if (!mysqli_query($db, $revins)) {
+					header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+					exit;
+				}
+				$pfq = mysqli_query($db, "select OS,FILEID,PATH from PKGFILES where PKGID = $editid");
+				while ($pfrow = mysqli_fetch_assoc($pfq)) {
+					$pfins = "insert into PACKAGEHISTORYFILES (ID,REV,OS,FILEID,PATH) values (" . $editid . "," . $nextrev . ",'" . $eg($pfrow['OS']) . "'," . (int)$pfrow['FILEID'] . ",'" . $eg($pfrow['PATH']) . "')";
+					if (!mysqli_query($db, $pfins)) {
+						header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+						exit;
+					}
+				}
+			}
+			// Enforce the retention: keep only the newest N revisions,
+			// deleting the oldest beyond the count (and their file
+			// attachments).
+			$keeprevs = "select REV from (select REV from PACKAGEHISTORY where ID = $editid order by REV desc limit $keep) t";
+			$prune = "delete from PACKAGEHISTORY where ID = $editid and REV not in ($keeprevs)";
+			if (!mysqli_query($db, $prune)) {
+				header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+				exit;
+			}
+			$prunef = "delete from PACKAGEHISTORYFILES where ID = $editid and REV not in ($keeprevs)";
+			if (!mysqli_query($db, $prunef)) {
+				header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+				exit;
+			}
+		}
+		// Apply the posted fields to the package row.
+		$upd = "update PACKAGES set NAME = '" . $eg($p['NAME']) . "',DESCRIPTION = '" . $eg($p['DESCRIPTION']) . "',DOWNLOADTIMEOUT = '" . $eg($p['DOWNLOADTIMEOUT']) . "',COMPLETIONTIMEOUT = '" . $eg($p['COMPLETIONTIMEOUT']) . "',CSET = " . (int)$p['CSET'] . ",CATEGORY = "
+			. ($p['CATEGORY'] === null ? 'null' : (int)$p['CATEGORY']) . ",SIZE = '" . $size . "',MAC = " . (int)$p['MAC'] . ",LIN = " . (int)$p['LIN'] . ",WIN = " . (int)$p['WIN'] . ",MSCRIPT = " . $sv($p['MSCRIPT'])
+			. ",LSCRIPT = " . $sv($p['LSCRIPT']) . ",WSCRIPT = " . $sv($p['WSCRIPT']) . ",MODIFIED = now(),EDITOR = " . (int)$urow['ID'] . " where ID = $editid";
+		if (!mysqli_query($db, $upd)) {
+			header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+			exit;
+		}
+		// Replace the PKGFILES attachments: drop the old rows, insert the new
+		// (the file's catalog name as its install path). Files no longer
+		// referenced by any package are swept by the broker's orphan pass.
+		if (!mysqli_query($db, "delete from PKGFILES where PKGID = $editid")) {
+			header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+			exit;
+		}
+		$osnames = ['LFILES' => 'Linux', 'MFILES' => 'macOS', 'WFILES' => 'Windows'];
+		foreach ($osnames as $key => $osname) {
+			foreach ($p[$key] as $fid) {
+				$frow = $filemap[$fid];
+				$insf = "insert into PKGFILES (PKGID,OS,FILEID,PATH) values (" . $editid . ",'" . $osname . "'," . $fid . ",'" . $eg($frow['NAME']) . "')";
+				if (!mysqli_query($db, $insf)) {
+					header('Location: /index.php?view=packages&action=' . $back . '&err=save');
+					exit;
+				}
+			}
+		}
+		header('Location: /index.php?view=packages');
+		exit;
 	}
 	$ins = "insert into PACKAGES (NAME,DESCRIPTION,DOWNLOADTIMEOUT,COMPLETIONTIMEOUT,CSET,CATEGORY,SIZE,MAC,LIN,WIN,MSCRIPT,LSCRIPT,WSCRIPT,AUTHOR,CREATED) values ("
 		. "'" . $eg($p['NAME']) . "','" . $eg($p['DESCRIPTION']) . "','" . $eg($p['DOWNLOADTIMEOUT']) . "','" . $eg($p['COMPLETIONTIMEOUT']) . "',"
@@ -121,6 +218,13 @@ mysqli_select_db($db, "CONTENT") or die( "<h5>Fatal Error</h5>\n\n<p>Unable to a
 $starttime = microtime(true);
 $pkgquery = mysqli_query($db, "select p.ID,p.NAME,p.DESCRIPTION,p.SIZE,u.USERNAME as AUTHOR,p.CREATED,p.MODIFIED,e.USERNAME as EDITORNAME from PACKAGES p left join AUTH.USERS u on p.AUTHOR = u.ID left join AUTH.USERS e on p.EDITOR = e.ID order by p.ID");
 $csets = mysqli_query($db, "select ID,NAME from SETS order by NAME");
+// The server options' "Default Content Set for new Packages" (SYSTEM.CONFIG
+// DEFPKGSET): preselected in the create form's content set dropdown (the
+// first set stays selected when the key is unset or names a set the form
+// does not offer).
+$defpkgset = "";
+$defq = mysqli_query($db, "select CVAL from SYSTEM.CONFIG where CKEY = 'DEFPKGSET'");
+if ($defrow = mysqli_fetch_assoc($defq)) { $defpkgset = $defrow["CVAL"]; }
 // The OS each package has files for (PKGFILES, distinct OS per package) -
 // the authoritative deployable-OS list (the PACKAGES MAC/LIN/WIN flags are
 // not consulted, matching the deploy API and api/packages.php).
@@ -149,14 +253,14 @@ $pkgcount = mysqli_num_rows($pkgquery);
                 print "<div class=\"pageactions\">\n";
                 if (isset($acctrole) && $acctrole <= 2) {
                         print "<a href=\"/index.php?view=packages&action=new\"><button class=\"formgo\" style=\"margin-top: 5px; margin-right: 0;\">Create New</button></a>\n";
-                        print "<button class=\"formgo\" style=\"margin-top: 5px; margin-right: 0;\" disabled=\"disabled\">Edit Selected</button>\n";
-                        print "<button class=\"formgo\" style=\"margin-top: 5px; margin-right: 0;\" disabled=\"disabled\">Delete Selected</button>\n";
+                        print "<button id=\"modify\" class=\"formgo\" style=\"margin-top: 5px; margin-right: 0;\" disabled=\"disabled\">Edit Selected</button>\n";
+                        print "<button id=\"delete\" class=\"formgo\" style=\"margin-top: 5px; margin-right: 0;\" disabled=\"disabled\">Delete Selected</button>\n";
                         }
                 print "<button class=\"formgo\" style=\"margin-top: 5px; margin-right: 0;\" disabled=\"disabled\">Get Info</button>\n";
                 print "</div>\n";
                 ?>
 		<table style="margin-top: 10px; table-layout: fixed;">
-		<colgroup><col style="width: 32px;"><col><col><col style="width: 95px;"><col style="width: 75px;"><col style="width: 75px;"><col style="width: 120px;"><col style="width: 150px;"><col style="width: 120px;"></colgroup>
+		<colgroup><col style="width: 32px;"><col><col><col style="width: 95px;"><col style="width: 75px;"><col style="width: 75px;"><col style="width: 165px;"><col style="width: 150px;"><col style="width: 120px;"></colgroup>
 		<tr class="luminum-bar"><td colspan="9"><div style="position: absolute; padding-top: 7px; padding-left: 5px;"><span id="viscount"><?php print $pkgcount; ?></span> of <span id="totcount"><?php print $pkgcount; ?></span> items <span id="selcount"></span></div>
 		<div style="float: right; text-align: right; padding-right: 5px;">Content Set: <select id="contentset" name="contentset" style="margin-left: 2px; margin-right: 30px; margin-top: 2px; width: 170px; height: 28px;" <?php if ($pkgcount == 0) { print "disabled=\"disabled\""; } ?>>
 			<option value="all">All</option>
@@ -181,7 +285,10 @@ $pkgcount = mysqli_num_rows($pkgquery);
 			while($row = mysqli_fetch_assoc($pkgquery)) {
 				$compat = "";
 				$modified = ($row["MODIFIED"] !== null && $row["MODIFIED"] !== '') ? $row["MODIFIED"] : "Never";
-				$editor = ($row["EDITORNAME"] !== null && $row["EDITORNAME"] !== '') ? $row["EDITORNAME"] : "Never";
+				// A package that has never been modified has no modifier:
+				// the Modified By cell is blank when Last Modification is
+				// "Never" (not a second "Never").
+				$editor = ($row["MODIFIED"] !== null && $row["MODIFIED"] !== '' && $row["EDITORNAME"] !== null && $row["EDITORNAME"] !== '') ? $row["EDITORNAME"] : "";
 				foreach ((isset($pkgos[$row["ID"]]) ? $pkgos[$row["ID"]] : []) as $os) {
 					if ($os == "macOS") { $compat .= "<img src=\"/images/macos.png\" alt=\"macOS\" style=\"width: 24px; height: 24px;\">"; }
 					elseif ($os == "Linux") { $compat .= "<img src=\"/images/linux.png\" alt=\"Linux\" style=\"width: 24px; height: 24px;\">"; }
@@ -228,14 +335,176 @@ function pkgAllCheck() {
 	var n = 0;
 	document.querySelectorAll('input[id^="ID"]').forEach(function (cb) { if (cb.checked) { n++; } });
 	document.getElementById('selcount').textContent = n > 0 ? '(' + n + ' Selected)' : '';
+	var del = document.getElementById('delete');
+	if (del) { del.disabled = n > 0 ? false : 'disabled'; }
+	// Edit Selected is enabled only for a single selection (0 or >1 disables
+	// it); Delete Selected works for any non-empty selection.
+	var mod = document.getElementById('modify');
+	if (mod) { mod.disabled = (n === 1) ? false : 'disabled'; }
+	}
+
+// Edit Selected: opens the create form pre-filled with the selected
+// package's stored values (pkgAllCheck() only enables the button for a
+// single selection).
+var pkgModifyBtn = document.getElementById('modify');
+if (pkgModifyBtn) {
+	pkgModifyBtn.addEventListener('click', function () {
+		var sel = null;
+		document.querySelectorAll('input[id^="ID"]').forEach(function (cb) { if (cb.checked) { sel = cb.id.slice(2); } });
+		if (sel !== null) { window.location.href = '/index.php?view=packages&action=edit&id=' + sel; }
+	});
+}
+
+// Delete Selected: confirm via the message overlay, then POST the checked
+// ids to the delete endpoint. The endpoint refuses packages assigned to
+// running actions and reports them back; the rest are deleted (package row,
+// attachments, and any file no surviving package references - catalog row
+// and blob).
+var pkgDeleteBtn = document.getElementById('delete');
+if (pkgDeleteBtn) {
+	pkgDeleteBtn.addEventListener('click', function () {
+		var ids = [];
+		document.querySelectorAll('input[id^="ID"]').forEach(function (cb) { if (cb.checked) { ids.push(cb.id.slice(2)); } });
+		if (ids.length === 0) { return; }
+		var plural = ids.length > 1 ? 's' : '';
+		LuminumOverlay.show({
+			title: 'Delete Package' + plural,
+			message: 'Delete ' + ids.length + ' package' + plural + '? Any files not attached to other packages will be removed from the server. Packages assigned to running actions will not be deleted.',
+			buttons: [
+				{ label: 'Cancel', onclick: function () { LuminumOverlay.hide(); } },
+				{ label: 'Delete', onclick: function () {
+					LuminumOverlay.hide();
+					fetch('/api/packages.php?action=delete', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content },
+						body: JSON.stringify({ ids: ids })
+					})
+					.then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+					.then(function (res) {
+						if (!res.ok) {
+							LuminumOverlay.show({
+								title: 'Delete Failed',
+								message: res.d.error || 'The packages could not be deleted.',
+								buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
+							});
+							return;
+						}
+						var blocked = res.d.blocked || [];
+						if (blocked.length > 0) {
+							var names = blocked.map(function (b) { return b.name + ' (' + b.reason + ')'; }).join('; ');
+							LuminumOverlay.show({
+								title: 'Some Packages Were Not Deleted',
+								message: 'The following packages are assigned to running actions and were not deleted: ' + names + '. The rest were deleted.',
+								buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); window.location.href = '/index.php?view=packages'; } }]
+							});
+							return;
+						}
+						window.location.href = '/index.php?view=packages';
+					})
+					.catch(function () {
+						LuminumOverlay.show({
+							title: 'Delete Failed',
+							message: 'The delete request could not be completed.',
+							buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
+						});
+					});
+				} }
+			]
+		});
+		});
 	}
 </script>
 
-	<?php elseif ($_GET["action"] == "new"): ?>
+	<?php elseif ($_GET["action"] == "new" || $_GET["action"] == "edit"): ?>
 
 		<?php
-		if (isset($acctrole) && $acctrole <= 2): ?>
-		<h1>Create New Package</h1>
+		// Edit mode (the list's Edit Selected button) loads the selected
+		// package's stored values, its per-OS file attachments, and its
+		// prior revisions so the form renders exactly like the create form
+		// with the fields pre-filled and a Revisions select. A
+		// missing/unknown id renders an error in place - the console header
+		// is already printed by index.php, so a header() redirect is no
+		// longer possible here.
+		$pkg = null;
+		if ($_GET["action"] == "edit") {
+			$pid = (isset($_GET["id"]) && preg_match('/^[1-9][0-9]*$/', $_GET["id"])) ? (int)$_GET["id"] : 0;
+			if ($pid !== 0) {
+				$pq = mysqli_query($db, "select ID,NAME,DESCRIPTION,DOWNLOADTIMEOUT,COMPLETIONTIMEOUT,CSET,CATEGORY,SIZE,MAC,LIN,WIN,MSCRIPT,LSCRIPT,WSCRIPT,MODIFIED from PACKAGES where ID = $pid");
+				$pkg = ($pq && mysqli_num_rows($pq) > 0) ? $pq->fetch_assoc() : null;
+			}
+		}
+		// The package's current per-OS file attachments (the edit form's
+		// pre-fill); the create form has none.
+		$pkgfiles = ['Linux' => [], 'Mac' => [], 'Windows' => []];
+		if ($pkg !== null) {
+			$pfq = mysqli_query($db, "select pf.OS, pf.FILEID, f.NAME, f.SIZE from PKGFILES pf join FILES f on f.ID = pf.FILEID where pf.PKGID = " . (int)$pkg['ID']);
+			while ($pfrow = mysqli_fetch_assoc($pfq)) {
+				$oskey = ($pfrow['OS'] == 'macOS') ? 'Mac' : ($pfrow['OS'] == 'Linux' ? 'Linux' : 'Windows');
+				$pkgfiles[$oskey][] = ['fileid' => (int)$pfrow['FILEID'], 'name' => $pfrow['NAME'], 'size' => (int)$pfrow['SIZE']];
+			}
+		}
+		// The package's prior revisions (newest first): each snapshot's
+		// datetime labels a Revisions select option, and the embedded
+		// payload carries the per-OS command + file list so selecting a
+		// revision loads its state instantly, without a round trip.
+		$revisions = [];
+		if ($pkg !== null) {
+			$rq = mysqli_query($db, "select REV,TIMESTAMP,MAC,LIN,WIN,MSCRIPT,LSCRIPT,WSCRIPT from PACKAGEHISTORY where ID = " . (int)$pkg['ID'] . " order by REV desc");
+			if ($rq) {
+				while ($rrow = mysqli_fetch_assoc($rq)) {
+					$rev = (int)$rrow['REV'];
+					$revfiles = ['Linux' => [], 'Mac' => [], 'Windows' => []];
+					$rfq = mysqli_query($db, "select pf.OS, pf.FILEID, f.NAME, f.SIZE from PACKAGEHISTORYFILES pf join FILES f on f.ID = pf.FILEID where pf.ID = " . (int)$pkg['ID'] . " and pf.REV = $rev");
+					while ($frow = mysqli_fetch_assoc($rfq)) {
+						$oskey = ($frow['OS'] == 'macOS') ? 'Mac' : ($frow['OS'] == 'Linux' ? 'Linux' : 'Windows');
+						$revfiles[$oskey][] = ['fileid' => (int)$frow['FILEID'], 'name' => $frow['NAME'], 'size' => (int)$frow['SIZE']];
+					}
+					$revisions[] = [
+						'rev' => $rev,
+						'ts' => $rrow['TIMESTAMP'],
+						'len' => (int)$rrow['LIN'], 'men' => (int)$rrow['MAC'], 'wen' => (int)$rrow['WIN'],
+						'lcmd' => $rrow['LSCRIPT'], 'mcmd' => $rrow['MSCRIPT'], 'wcmd' => $rrow['WSCRIPT'],
+						'lfiles' => $revfiles['Linux'], 'mfiles' => $revfiles['Mac'], 'wfiles' => $revfiles['Windows'],
+					];
+				}
+			}
+		}
+		// The stored timeouts split back into the form's number + unit
+		// selects (null on the create form, which keeps its defaults).
+		$dtparts = ($pkg !== null) ? luminum_package_timeout_parts($pkg['DOWNLOADTIMEOUT']) : null;
+		$ctparts = ($pkg !== null) ? luminum_package_timeout_parts($pkg['COMPLETIONTIMEOUT']) : null;
+		// The package's category/set names, for the pre-selected options (the
+		// set may be one the form's list does not offer, e.g. "Luminum Core").
+		$catname = null;
+		if ($pkg !== null && $pkg['CATEGORY'] !== null) {
+			$qc = mysqli_query($db, "select NAME from CATEGORIES where ID = " . (int)$pkg['CATEGORY']);
+			$cr = $qc ? $qc->fetch_assoc() : null;
+			if ($cr !== null) { $catname = $cr['NAME']; }
+		}
+		$csetname = null;
+		if ($pkg !== null) {
+			$qs = mysqli_query($db, "select NAME from SETS where ID = " . (int)$pkg['CSET']);
+			$sr = $qs ? $qs->fetch_assoc() : null;
+			if ($sr !== null) { $csetname = $sr['NAME']; }
+		}
+		// The edit form's JS payload (null on the create form): the package's
+		// current per-OS state, loaded into the form on page load.
+		$editdata = null;
+		if ($pkg !== null) {
+			$editdata = [
+				'len' => (int)$pkg['LIN'], 'men' => (int)$pkg['MAC'], 'wen' => (int)$pkg['WIN'],
+				'lcmd' => $pkg['LSCRIPT'], 'mcmd' => $pkg['MSCRIPT'], 'wcmd' => $pkg['WSCRIPT'],
+				'lfiles' => $pkgfiles['Linux'], 'mfiles' => $pkgfiles['Mac'], 'wfiles' => $pkgfiles['Windows'],
+			];
+		}
+		?>
+		<?php
+		if ($_GET["action"] == "edit" && $pkg === null): ?>
+		<h1 style="color: red">Package Not Found</h1>
+
+		<?php
+		elseif (isset($acctrole) && $acctrole <= 2): ?>
+		<h1><?php print $pkg !== null ? 'Edit Package' : 'Create New Package'; ?></h1>
 
 		<?php if (isset($_GET["err"])): ?>
 		<script>
@@ -253,6 +522,10 @@ function pkgAllCheck() {
 
 		<form id="npform" action="/admin/packages.php" method="POST">
 		<?php luminum_csrf_field(); ?>
+		<!-- Set on the edit form (the list's Edit Selected button); empty on
+		     the create form. The POST handler uses it to switch to the
+		     update + revision-snapshot path. -->
+		<input type="hidden" name="packageid" value="<?php print $pkg !== null ? (int)$pkg['ID'] : ''; ?>">
 		<!-- The per-OS file lists are not form fields; their file ids are
 		     copied into these repeated hidden inputs by formCheck(). -->
 		<!-- The Add File buttons drive this shared picker. -->
@@ -267,20 +540,35 @@ function pkgAllCheck() {
 			<div style="float: left; margin-bottom: 10px;">
 				<table style="margin-top: 10px; margin-bottom: 20px; border: 0;">
 				<tr><td style="background-color: transparent; border: 0; color: #444;">Name: <span style="color: red;">*</span></td><td style="background-color: transparent; border: 0; color: #444;">Download Timeout: <span style="color: red;">*</span> <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Specifies how long the client should wait to fully download the package files before aborting the operation<br><br>Default: 2 Minutes</span></div></td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgname" style="width: 400px;" maxlength="128"></td><td style="background-color: transparent; border: 0; color: #444;"><input id="timeout" name="timeout" type="text" style="width: 30px;" value="2" maxlength="3"><select id="tint" name="tint" style="width: 100px; margin-left: 10px; height: 33px;"><option value="sec">Second(s)</option><option value="min" selected="selected">Minute(s)</option></select></td></tr>
+				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgname" tabindex="1" style="width: 400px;" maxlength="128" value="<?php print $pkg !== null ? htmlspecialchars($pkg['NAME'], ENT_QUOTES) : ''; ?>"></td><td style="background-color: transparent; border: 0; color: #444;"><input id="timeout" name="timeout" tabindex="3" type="text" style="width: 30px;" value="<?php print $dtparts !== null ? $dtparts['num'] : '2'; ?>" maxlength="3"><select id="tint" name="tint" tabindex="4" style="width: 100px; margin-left: 10px; height: 33px;"><option value="sec"<?php print ($dtparts !== null && $dtparts['unit'] === 'sec') ? ' selected="selected"' : ''; ?>>Second(s)</option><option value="min"<?php print ($dtparts === null || $dtparts['unit'] === 'min') ? ' selected="selected"' : ''; ?>>Minute(s)</option></select></td></tr>
 				<tr><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Description: <span style="color: red;">*</span></td><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Completion Timeout: <span style="color: red;">*</span> <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Specifies how long the client should wait for the specified command to finish<br><br>Default: 5 Minutes</span></div></td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgdesc" style="width: 400px;" maxlength="128"></td><td style="background-color: transparent; border: 0; color: #444;"><input id="dtimeout" name="dtimeout" type="text" style="width: 30px;" value="5" maxlength="3"><select id="ctint" name="ctint" style="width: 100px; margin-left: 10px; height: 33px;"><option value="sec">Second(s)</option><option value="min" selected="selected">Minute(s)</option></select></td></tr>
+				<tr><td style="background-color: transparent; border: 0; color: #444;"><input type="text" name="pkgdesc" tabindex="2" style="width: 400px;" maxlength="128" value="<?php print $pkg !== null ? htmlspecialchars($pkg['DESCRIPTION'], ENT_QUOTES) : ''; ?>"></td><td style="background-color: transparent; border: 0; color: #444;"><input id="dtimeout" name="dtimeout" tabindex="5" type="text" style="width: 30px;" value="<?php print $ctparts !== null ? $ctparts['num'] : '5'; ?>" maxlength="3"><select id="ctint" name="ctint" tabindex="6" style="width: 100px; margin-left: 10px; height: 33px;"><option value="sec"<?php print ($ctparts !== null && $ctparts['unit'] === 'sec') ? ' selected="selected"' : ''; ?>>Second(s)</option><option value="min"<?php print ($ctparts === null || $ctparts['unit'] === 'min') ? ' selected="selected"' : ''; ?>>Minute(s)</option></select></td></tr>
 				<tr><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Content Set: <span style="color: red;">*</span></td><td style="padding-top: 30px; background-color: transparent; border: 0; color: #444;">Category:</td></tr>
-				<tr><td style="background-color: transparent; border: 0; color: #444;"><select id="contentset" name="contentset" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
+				<tr><td style="background-color: transparent; border: 0; color: #444;"><select id="contentset" name="contentset" tabindex="7" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
 				<?php
+				// The create form preselects the Server Options "Default
+				// Content Set for new Packages"; the edit form preselects the
+				// package's own set (added as an option when it is one the
+				// list does not offer, e.g. "Luminum Core").
+				$csetlisted = false;
 				while ($csrow = mysqli_fetch_assoc($csets)) {
-					if ($csrow["NAME"] != "Luminum Core") {
-						print "<option value=\"" . $csrow["ID"] . "\">" . $csrow["NAME"] . "</option>\n";
-						}
+					if ($csrow["NAME"] == "Luminum Core") { continue; }
+					$iscur = ($pkg !== null && (int)$csrow["ID"] === (int)$pkg['CSET']);
+					$isdef = ($pkg === null && $csrow["ID"] == $defpkgset);
+					if ($iscur) { $csetlisted = true; }
+					print "<option value=\"" . $csrow["ID"] . "\"" . (($iscur || $isdef) ? ' selected="selected"' : '') . ">" . $csrow["NAME"] . "</option>\n";
+					}
+				if ($pkg !== null && !$csetlisted && $csetname !== null) {
+					print "<option value=\"" . (int)$pkg['CSET'] . "\" selected=\"selected\">" . htmlspecialchars($csetname, ENT_QUOTES) . "</option>\n";
 					}
 				?>
-				</select></td><td style="background-color: transparent; border: 0; color: #444;"><select id="category" name="category" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
+				</select></td><td style="background-color: transparent; border: 0; color: #444;"><select id="category" name="category" tabindex="8" style="font-size: 15px; height: 33px; width: 430px; margin-left: 2px; margin-right: 30px;">
 				<option value="none">(None)</option>
+				<?php
+				if ($pkg !== null && $pkg['CATEGORY'] !== null && $catname !== null) {
+					print "<option value=\"" . (int)$pkg['CATEGORY'] . "\" selected=\"selected\">" . htmlspecialchars($catname, ENT_QUOTES) . "</option>\n";
+					}
+				?>
 				</select></td></tr>
 				</table>
 
@@ -295,6 +583,17 @@ function pkgAllCheck() {
 			<tr><td style="background-color: #494a69; font-weight: normal;">Mac</td><td id="men" style="text-align: center; background-color: #494a69; font-size: 13px;"><span style="font-weight: bold; font-size: 13px; color: #cf1104;">&#10060;</span></td><td id="msize" style="background-color: #494a69; font-weight: normal;"></tr>
 			<tr><td style="background-color: #494a69; font-weight: normal;">Windows</td><td id="wen" style="text-align: center; background-color: #494a69; font-size: 13px;"><span style="font-weight: bold; font-size: 13px; color: #cf1104;">&#10060;</span></td><td id="wsize" style="background-color: #494a69; font-weight: normal;"></tr>
 			</table>
+			<?php if ($pkg !== null && count($revisions) > 0): ?>
+			<div style="margin-top: 20px;">
+				<span style="color: #444; font-weight: bold;">Revisions:</span><br>
+				<select id="revisions" size="5" style="width: 250px; font-size: 15px; margin-top: 5px;">
+				<option value="Current" selected="selected">Current (<?php print htmlspecialchars($pkg['MODIFIED'], ENT_QUOTES); ?>)</option>
+				<?php foreach ($revisions as $r): ?>
+				<option value="<?php print $r['rev']; ?>"><?php print htmlspecialchars($r['ts'], ENT_QUOTES); ?></option>
+				<?php endforeach; ?>
+				</select>
+			</div>
+			<?php endif; ?>
 		</div>
 
 		<div class="module-content" style="padding: 0 1px 1px 0; width: 700px; margin-left: auto; margin-right: auto; margin-top: 30px;">
@@ -309,25 +608,25 @@ function pkgAllCheck() {
 					<input id="lpselect" name="leselect" type="checkbox" style="margin-left: 8px;" onclick="pkosToggle('Linux');"> <span style="cursor: normal; user-select: none;" onclick="labelToggle('Linux')">Enabled</span>
                                 </div>
                                 <div id="lfeditor" style="background-color: #eee; margin-top: 7px; color: #444; width: 100%; opacity: 0.5; user-select: none;">
-					<div style="width: 90%; margin-left: 125px; padding-top: 20px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="lpkgcmd" name="lscript" style="width: 400px;" value="/bin/sh ./" disabled="disabled">
 					</div>
-					<div style="width: 90%; margin-left: 150px; padding-top: 20px; margin-bottom: 20px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
 						<select id="lfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Linux')"></select>
+						<div style="margin-top: 10px;">
+						<button type="button" class="formgo" id="lfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Linux')">Add File</button> <button type="button" class="formgo" id="lremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Linux')">Remove All</button>
+						</div>
 						</div>
 
 						<div>
 						<br>
 						Selected File Size: <span id="lfsel">—</span><br>
 						<br>
-						<button type="button" class="formgo" id="lremove" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button>
+						<button type="button" class="formgo" id="lremove" disabled="disabled" onclick="pkgFileRemove('Linux')">Remove</button> <button type="button" class="formgo" id="ldownload" disabled="disabled" onclick="pkgFileDownload('Linux')">Download</button>
 						<br>
 						</div>
-					</div>
-					<div style="width: 90%; padding-top: 10px; margin-left: 170px; padding-bottom: 40px;">
-						<button type="button" class="formgo" id="lfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Linux')">Add File</button> <button type="button" class="formgo" id="lremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Linux')">Remove All</button>
 					</div>
 				</div>
 			</div>
@@ -337,25 +636,25 @@ function pkgAllCheck() {
 					<input id="mpselect" name="meselect" type="checkbox" style="margin-left: 8px;" onclick="pkosToggle('Mac');"> <span style="cursor: normal; user-select: none;" onclick="labelToggle('Mac');">Enabled</span>
 				</div>
                                 <div id="mfeditor" style="background-color: #eee; margin-top: 7px; color: #444; width: 100%; opacity: 0.5; user-select: none;">
-					<div style="width: 90%; margin-left: 125px; padding-top: 20px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="mpkgcmd" name="mscript" style="width: 400px;" value="/bin/sh ./" disabled="disabled">
 					</div>
-					<div style="width: 90%; margin-left: 150px; padding-top: 20px; margin-bottom: 20px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
 						<select id="mfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Mac')"></select>
+						<div style="margin-top: 10px;">
+						<button type="button" class="formgo" id="mfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Mac')">Add File</button> <button type="button" class="formgo" id="mremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Mac')">Remove All</button>
+						</div>
 						</div>
 
 						<div>
 						<br>
 						Selected File Size: <span id="mfsel">—</span><br>
 						<br>
-						<button type="button" class="formgo" id="mremove" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button>
+						<button type="button" class="formgo" id="mremove" disabled="disabled" onclick="pkgFileRemove('Mac')">Remove</button> <button type="button" class="formgo" id="mdownload" disabled="disabled" onclick="pkgFileDownload('Mac')">Download</button>
 						<br>
 						</div>
-					</div>
-					<div style="width: 90%; padding-top: 10px; margin-left: 170px; padding-bottom: 40px;">
-						<button type="button" class="formgo" id="mfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Mac')">Add File</button> <button type="button" class="formgo" id="mremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Mac')">Remove All</button>
 					</div>
 				</div>
 			</div>
@@ -365,25 +664,25 @@ function pkgAllCheck() {
 					<input id="wpselect" name="weselect" type="checkbox" style="margin-left: 8px;" onclick="pkosToggle('Windows');"> <span style="cursor: normal; user-select: none;" onclick="labelToggle('Windows');">Enabled</span>
 				</div>
                                 <div id="wfeditor" style="background-color: #eee; margin-top: 7px; color: #444; width: 100%; opacity: 0.5; user-select: none;">
-					<div style="width: 90%; margin-left: 125px; padding-top: 20px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="wpkgcmd" name="wscript" style="width: 400px;" value="cmd.exe .\" disabled="disabled">
 					</div>
-					<div style="width: 90%; margin-left: 150px; padding-top: 20px; margin-bottom: 20px;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
 						<select id="wfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Windows')"></select>
+						<div style="margin-top: 10px;">
+						<button type="button" class="formgo" id="wfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Windows')">Add File</button> <button type="button" class="formgo" id="wremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Windows')">Remove All</button>
+						</div>
 						</div>
 
 						<div>
 						<br>
 						Selected File Size: <span id="wfsel">—</span><br>
 						<br>
-						<button type="button" class="formgo" id="wremove" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button>
+						<button type="button" class="formgo" id="wremove" disabled="disabled" onclick="pkgFileRemove('Windows')">Remove</button> <button type="button" class="formgo" id="wdownload" disabled="disabled" onclick="pkgFileDownload('Windows')">Download</button>
 						<br>
 						</div>
-					</div>
-					<div style="width: 90%; padding-top: 10px; margin-left: 170px; padding-bottom: 40px;">
-						<button type="button" class="formgo" id="wfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Windows')">Add File</button> <button type="button" class="formgo" id="wremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Windows')">Remove All</button>
 					</div>
 				</div>
 			</div>
@@ -392,6 +691,15 @@ function pkgAllCheck() {
 		</div>
 
 <script>
+// The selected package's current per-OS state (null on the create form);
+// the init block at the bottom of this script loads it into the form.
+var editData = <?php print $editdata === null ? 'null' : json_encode($editdata, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+// The package's prior revisions (null/empty on the create form and for a
+// package with no history); each entry carries the per-OS command + file
+// list so the Revisions select can load a snapshot without a round trip.
+var revisionData = <?php print json_encode($revisions, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
 const dtElement = document.getElementById('timeout');
 const ctElement = document.getElementById('dtimeout');
 
@@ -458,6 +766,7 @@ function enableOS(osel) {
 		document.getElementById('lpkgcmd').disabled = false;
 		document.getElementById('lfadd').disabled = false;
 		document.getElementById('lremove').disabled = true;
+		document.getElementById('ldownload').disabled = true;
 		document.getElementById('lremoveall').disabled = true;
 		document.getElementById('len').innerHTML = '<span style=\"font-weight: bold; font-size: 16px; color: #0ec940;\">✓</span>';
 		renderPackageFiles('Linux');
@@ -468,6 +777,7 @@ function enableOS(osel) {
 		document.getElementById('mpkgcmd').disabled = false;
 		document.getElementById('mfadd').disabled = false;
 		document.getElementById('mremove').disabled = true;
+		document.getElementById('mdownload').disabled = true;
 		document.getElementById('mremoveall').disabled = true;
 		document.getElementById('men').innerHTML = '<span style=\"font-weight: bold; font-size: 16px; color: #0ec940;\">✓</span>';
 		renderPackageFiles('Mac');
@@ -478,6 +788,7 @@ function enableOS(osel) {
 		document.getElementById('wpkgcmd').disabled = false;
 		document.getElementById('wfadd').disabled = false;
 		document.getElementById('wremove').disabled = true;
+		document.getElementById('wdownload').disabled = true;
 		document.getElementById('wremoveall').disabled = true;
 		document.getElementById('wen').innerHTML = '<span style=\"font-weight: bold; font-size: 16px; color: #0ec940;\">✓</span>';
 		renderPackageFiles('Windows');
@@ -491,6 +802,7 @@ function disableOS(osel) {
 		document.getElementById('lpkgcmd').disabled = true;
 		document.getElementById('lfadd').disabled = true;
 		document.getElementById('lremove').disabled = true;
+		document.getElementById('ldownload').disabled = true;
 		document.getElementById('lremoveall').disabled = true;
 		document.getElementById('len').innerHTML = '<span style=\"font-weight: bold; font-size: 13px; color: #cf1104;\">&#10060;</span>';
 		document.getElementById('lsize').innerHTML = '';
@@ -501,6 +813,7 @@ function disableOS(osel) {
 		document.getElementById('mpkgcmd').disabled = true;
 		document.getElementById('mfadd').disabled = true;
 		document.getElementById('mremove').disabled = true;
+		document.getElementById('mdownload').disabled = true;
 		document.getElementById('mremoveall').disabled = true;
 		document.getElementById('men').innerHTML = '<span style=\"font-weight: bold; font-size: 13px; color: #cf1104;\">&#10060;</span>';
 		document.getElementById('msize').innerHTML = '';
@@ -511,6 +824,7 @@ function disableOS(osel) {
 		document.getElementById('wpkgcmd').disabled = true;
 		document.getElementById('wfadd').disabled = true;
 		document.getElementById('wremove').disabled = true;
+		document.getElementById('wdownload').disabled = true;
 		document.getElementById('wremoveall').disabled = true;
 		document.getElementById('wen').innerHTML = '<span style=\"font-weight: bold; font-size: 13px; color: #cf1104;\">&#10060;</span>';
 		document.getElementById('wsize').innerHTML = '';
@@ -543,9 +857,9 @@ var pkgUploading = false;
 var pkgFileTarget = null;
 
 var osEls = {
-	Linux:   { sel: 'lfiles', add: 'lfadd', remove: 'lremove', removeall: 'lremoveall', selinfo: 'lfsel', size: 'lsize', hidden: 'lfiles[]' },
-	Mac:     { sel: 'mfiles', add: 'mfadd', remove: 'mremove', removeall: 'mremoveall', selinfo: 'mfsel', size: 'msize', hidden: 'mfiles[]' },
-	Windows: { sel: 'wfiles', add: 'wfadd', remove: 'wremove', removeall: 'wremoveall', selinfo: 'wfsel', size: 'wsize', hidden: 'wfiles[]' }
+	Linux:   { sel: 'lfiles', add: 'lfadd', remove: 'lremove', download: 'ldownload', removeall: 'lremoveall', selinfo: 'lfsel', size: 'lsize', hidden: 'lfiles[]' },
+	Mac:     { sel: 'mfiles', add: 'mfadd', remove: 'mremove', download: 'mdownload', removeall: 'mremoveall', selinfo: 'mfsel', size: 'msize', hidden: 'mfiles[]' },
+	Windows: { sel: 'wfiles', add: 'wfadd', remove: 'wremove', download: 'wdownload', removeall: 'wremoveall', selinfo: 'wfsel', size: 'wsize', hidden: 'wfiles[]' }
 	};
 
 function pkgFileAdd(osel) {
@@ -640,6 +954,7 @@ function renderPackageFiles(osel) {
 		});
 	document.getElementById(els.size).innerHTML = formatBytes(total, 1);
 	document.getElementById(els.remove).disabled = pkgFiles[osel].length === 0;
+	document.getElementById(els.download).disabled = pkgFiles[osel].length === 0;
 	document.getElementById(els.removeall).disabled = pkgFiles[osel].length === 0;
 	// Restore the previous selection when it still exists.
 	if (prev !== '' && sel.querySelector('option[value="' + prev + '"]')) { sel.value = prev; }
@@ -674,6 +989,17 @@ function pkgFileRemove(osel) {
 function pkgFileRemoveAll(osel) {
 	pkgFiles[osel] = [];
 	renderPackageFiles(osel);
+	}
+
+// Download: the browser fetches the selected file's blob from the
+// repository download endpoint (api/file.php) as an attachment under the
+// file's catalog name; the Content-Disposition header makes the browser
+// save it without navigating the page away.
+function pkgFileDownload(osel) {
+	var els = osEls[osel];
+	var sel = document.getElementById(els.sel);
+	if (sel.value === '') { return; }
+	window.location.href = '/api/file.php?id=' + sel.value;
 	}
 
 // Copy the per-OS file lists into the repeated hidden inputs the form
@@ -726,19 +1052,63 @@ function formCheck() {
 	}
 
 // The form is "dirty" once the user changes anything after page load; the
-// Cancel button warns about unsaved changes while it is.
+// Cancel button warns about unsaved changes while it is. formReady is set
+// after the init block has loaded the stored values (edit form), so the
+// programmatic loads on page load do not count as user changes.
 var formDirty = false;
-function markDirty() { formDirty = true; }
+var formReady = false;
+function markDirty() { if (formReady) { formDirty = true; } }
+
+// Load a per-OS state (the package's current values, or a prior revision)
+// into the form: for every operating system, the enable checkbox, the
+// command line, and the attached file list. The non-code fields (name,
+// description, timeouts, content set, category) are left as the user has
+// them.
+function loadRevisionState(state) {
+	['Linux', 'Mac', 'Windows'].forEach(function (os) {
+		var key = (os === 'Linux') ? 'l' : ((os === 'Mac') ? 'm' : 'w');
+		var files = state[key + 'files'] || [];
+		pkgFiles[os] = files.map(function (f) { return { fileid: f.fileid, name: f.name, size: f.size }; });
+		var cb = document.getElementById(key + 'pselect');
+		if (state[key + 'en']) {
+			cb.checked = true;
+			enableOS(os);
+			document.getElementById(key + 'pkgcmd').value = state[key + 'cmd'] || '';
+		} else {
+			cb.checked = false;
+			disableOS(os);
+		}
+	});
+	markDirty();
+	formCheck();
+}
+
+// Revisions select (edit mode): loading a state replaces the per-OS
+// command + file state with it, for every operating system. The "Current"
+// option reloads the most recent saved state (editData); every other
+// option is a prior revision number.
+var revSelect = document.getElementById('revisions');
+if (revSelect) {
+	revSelect.addEventListener('change', function () {
+		if (revSelect.value === 'Current') {
+			if (editData) { loadRevisionState(editData); }
+			return;
+		}
+		var r = null;
+		(revisionData || []).forEach(function (entry) { if (entry.rev === parseInt(revSelect.value, 10)) { r = entry; } });
+		if (r) { loadRevisionState(r); }
+	});
+}
 
 document.getElementById('cancel').addEventListener('click', function (e) {
 	if (!formDirty) { return; } // let the anchor navigate
 	e.preventDefault();
 	LuminumOverlay.show({
 		title: 'Unsaved Changes',
-		message: 'You have made changes to this package that have not been saved. Leave without saving them?',
+		message: 'Are you sure you want to cancel?',
 		buttons: [
 			{ label: 'Go Back', onclick: function () { LuminumOverlay.hide(); } },
-			{ label: 'Leave', onclick: function () {
+			{ label: 'Confirm', onclick: function () {
 				LuminumOverlay.hide();
 				// Best-effort immediate cleanup of the files this form
 				// registered but will not save (the server only deletes
@@ -788,7 +1158,15 @@ document.getElementById('npform').addEventListener('submit', formCheck);
 // input/change events.
 document.getElementById('npform').addEventListener('input', markDirty, true);
 document.getElementById('npform').addEventListener('change', markDirty, true);
+if (editData) {
+	// Edit mode: load the package's current per-OS state (the enable
+	// checkboxes, command lines, and file lists) into the form; platforms
+	// the package does not define stay disabled.
+	loadRevisionState(editData);
+}
 formCheck();
+// The stored values are loaded; from here on, any change is a user change.
+formReady = true;
 
 </script>
 

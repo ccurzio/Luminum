@@ -167,6 +167,52 @@ CREATE TABLE IF NOT EXISTS `PKGFILES` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
+-- Table structure for table `PACKAGEHISTORY`
+--
+-- Package revision snapshots (the Edit Package page's Revisions select).
+-- One row per (package, revision): the pre-edit state of the package's
+-- scalar fields and per-OS command lines, stamped with the editor and a
+-- timestamp. The per-OS file attachments live in PACKAGEHISTORYFILES.
+--
+CREATE TABLE IF NOT EXISTS `PACKAGEHISTORY` (
+  `ID` int(20) NOT NULL,
+  `REV` int(20) NOT NULL,
+  `NAME` tinytext NOT NULL,
+  `DESCRIPTION` tinytext NOT NULL,
+  `DOWNLOADTIMEOUT` tinytext NOT NULL DEFAULT '2M',
+  `COMPLETIONTIMEOUT` tinytext NOT NULL DEFAULT '5M',
+  `CSET` int(20) NOT NULL,
+  `CATEGORY` int(20) DEFAULT NULL,
+  `SIZE` tinytext DEFAULT NULL,
+  `MAC` tinyint(1) NOT NULL DEFAULT 0,
+  `LIN` tinyint(1) NOT NULL DEFAULT 0,
+  `WIN` tinyint(1) NOT NULL DEFAULT 0,
+  `MSCRIPT` tinytext DEFAULT NULL,
+  `LSCRIPT` tinytext DEFAULT NULL,
+  `WSCRIPT` tinytext DEFAULT NULL,
+  `TIMESTAMP` datetime NOT NULL,
+  `EDITOR` int(20) NOT NULL,
+  UNIQUE KEY `PACKAGE_REV` (`ID`, `REV`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Table structure for table `PACKAGEHISTORYFILES`
+--
+-- The file attachments of a package revision (PACKAGEHISTORY): one row per
+-- (package, revision, OS, file), mirroring PKGFILES but keyed by the
+-- revision so the edit form's Revisions select can restore a prior
+-- version's per-OS file list.
+--
+CREATE TABLE IF NOT EXISTS `PACKAGEHISTORYFILES` (
+  `ID` int(20) NOT NULL,
+  `REV` int(20) NOT NULL,
+  `OS` tinytext NOT NULL,
+  `FILEID` int(20) NOT NULL,
+  `PATH` tinytext NOT NULL,
+  UNIQUE KEY `PHF_REV` (`ID`, `REV`, `OS`(16), `FILEID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
 -- Table structure for table `PKGHOLDERS`
 --
 -- P2P holder tracking (docs/p2p.md 7.3, Phase 1): which endpoints currently
