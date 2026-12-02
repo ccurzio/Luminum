@@ -998,6 +998,64 @@ check "console: action history displayed count tracks the text filter" \
 check "console: action history renders its header and body via LuminumTable" \
     $(grep -qF "LuminumTable.headerHTML(ahConfig)" "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF "LuminumTable.render(ahTableEl, ahConfig" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
+# The table's columns: Status, Name, Issuer, Type, Targeted, Start Date,
+# End Date - the Issuer column sits between Name and Type, the endpoint
+# column reads Targeted, and the Last Modification / Modified By columns
+# are gone (the API still serves those fields for the details page).
+python3 - "$RUN/actionhistory.html" <<'EOF'
+import re, sys
+html = open(sys.argv[1]).read()
+m = re.search(r"var ahConfig = \{(.*?)\n\};", html, re.S)
+assert m, "ahConfig not found"
+labels = re.findall(r"label: '([^']+)'", m.group(1))
+assert labels == ['Status', 'Name', 'Issuer', 'Type', 'Targeted', 'Start Date', 'End Date'], labels
+EOF
+check "console: action history columns are Status, Name, Issuer, Type, Targeted, Start Date, End Date" $?
+check "console: action history drops the Last Modification and Modified By columns" \
+    $(! grep -qF "'Last Modification'" "$RUN/actionhistory.html" 2>/dev/null \
+        && ! grep -qF "'Modified By'" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
+python3 - "$RUN/actionhistory.html" <<'EOF'
+import sys
+html = open(sys.argv[1]).read()
+i1 = html.find('>Reissue Selected</button>')
+i2 = html.find('>Stop Selected</button>')
+i3 = html.find('>Get Info</button>')
+assert 0 <= i1 < i2 < i3, (i1, i2, i3)
+EOF
+check "console: action history carries the Stop Selected button between Reissue and Get Info" $?
+check "console: action history renders the status as a row-height icon (clock/play/pause/stop)" \
+    $(grep -qF "'clock.png'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "'play.png'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "'pause.png'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "'stop.png'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF 'ahSizeStatusIcons' "$RUN/actionhistory.html" 2>/dev/null; echo $?)
+
+# The Action Info details page (the "Get Info" target): without an action id
+# it renders the back link, and with a well-formed one it renders the
+# endpoint table shell (the data is polled client-side, so an unknown id
+# still renders). The row checkbox handler must re-render the table
+# (aiApply) on every change: the selection highlight is painted by the
+# render, so without the immediate apply it only appears on the next poll
+# (a second away while the action runs, five once it is complete).
+code=$(curl -k -s -o "$RUN/actioninfo-empty.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=actioninfo")
+check "console: action info without an action renders the back link (200)" \
+    $([ "$code" = "200" ] \
+        && grep -qF 'No action was specified' "$RUN/actioninfo-empty.html" 2>/dev/null; echo $?) "got: $code"
+AIACTION=$(python3 -c 'import uuid;print(uuid.uuid4())')
+code=$(curl -k -s -o "$RUN/actioninfo.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=actioninfo&action=$AIACTION")
+check "console: action info page renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+python3 - "$RUN/actioninfo.html" <<'EOF'
+import sys
+html = open(sys.argv[1]).read()
+i = html.find("aiTableBody.addEventListener('change'")
+assert i != -1, "row change handler not found"
+handler = html[i:html.find('});', i)]
+assert 'aiState.selected[e.target.dataset.id] = e.target.checked' in handler, handler
+assert 'aiApply()' in handler, "row change handler does not re-render (highlight waits for the next poll)"
+EOF
+check "console: action info re-renders the table on a row selection change" $?
 
 # The User Accounts list carries the same displayed-of-total + selection
 # counters as the other console tables.

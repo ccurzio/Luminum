@@ -9,11 +9,13 @@
 // the action's rows into one, shows the target endpoint (or "N endpoints"),
 // derives the overall transfer status from the per-endpoint
 // CLIENTS.P2PTRANSFERS rows (closed to DONE/FAILED/TIMEDOUT by the terminal
-// reports and the sweep), and reports the re-route count. The "Get Info"
-// button (enabled for exactly one selected action) opens the Action Info
-// details page (admin/actioninfo.php) on the action's per-endpoint
-// transfer progress. The PHP here is only the page shell; all data flows
-// through the API.
+// reports and the sweep), and reports the re-route count. The Status column
+// renders the action's status as an icon (clock = Pending, play = Running,
+// pause = Paused, stop = Stopped - the terminal states DONE, FAILED, and
+// TIMEDOUT), sized to the row's height. The "Get Info" button (enabled for
+// exactly one selected action) opens the Action Info details page
+// (admin/actioninfo.php) on the action's per-endpoint transfer progress.
+// The PHP here is only the page shell; all data flows through the API.
 //
 $starttime = microtime(true);
 
@@ -28,14 +30,15 @@ $actioncount = 0;
 	<div class="module-content">
 		<div class="pageactions">
 			<button id="reissue" class="formgo" style="margin-top: 5px; margin-right: 0;" disabled="disabled">Reissue Selected</button>
+			<button id="stopselected" class="formgo" style="margin-top: 5px; margin-right: 0;" disabled="disabled">Stop Selected</button>
 			<button id="getinfo" class="formgo" style="margin-top: 5px; margin-right: 0;" disabled="disabled">Get Info</button>
 		</div>
 		<table id="ahtable" style="margin-top: 10px; table-layout: fixed;">
-		<colgroup><col style="width: 32px;"><col style="width: 75px;"><col><col style="width: 75px;"><col style="width: 100px;"><col style="width: 150px;"><col style="width: 150px;"><col style="width: 150px;"><col style="width: 120px;"></colgroup>
-		<tr class="luminum-bar"><td colspan="9"><div style="position: absolute; padding-top: 5px; padding-left: 5px;"><img id="refresh" src="icons/refresh.png" style="cursor: pointer; width: 15px; height: 15px; vertical-align: top;" onclick="ahRefresh()">&nbsp;&nbsp;<span id="viscount"><?php print $actioncount; ?></span> of <span id="totcount"><?php print $actioncount; ?></span> Items <span id="selcount"></span></div><div style="float: right; text-align: right; padding-right: 5px;">Filter: <input type="text" id="actionhistoryfilter" style="font-size: 15px; padding: 3px; margin-top: 0;" <?php if ($actioncount == 0) { print "disabled=\"disabled\""; } ?> maxlength="64"></div></td></tr>
+		<colgroup><col style="width: 32px;"><col style="width: 75px;"><col><col style="width: 120px;"><col style="width: 75px;"><col style="width: 100px;"><col style="width: 150px;"><col style="width: 150px;"></colgroup>
+		<tr class="luminum-bar"><td colspan="8"><div style="position: absolute; padding-top: 5px; padding-left: 5px;"><img id="refresh" src="icons/refresh.png" style="cursor: pointer; width: 15px; height: 15px; vertical-align: top;" onclick="ahRefresh()">&nbsp;&nbsp;<span id="viscount"><?php print $actioncount; ?></span> of <span id="totcount"><?php print $actioncount; ?></span> Items <span id="selcount"></span></div><div style="float: right; text-align: right; padding-right: 5px;">Filter: <input type="text" id="actionhistoryfilter" style="font-size: 15px; padding: 3px; margin-top: 0;" <?php if ($actioncount == 0) { print "disabled=\"disabled\""; } ?> maxlength="64"></div></td></tr>
 		<tbody id="ahtable-head"></tbody>
 		<tbody data-luminum-body id="ahtable-body"></tbody>
-		<tr class="luminum-bar" style="height: 35px;"><td colspan="9"><div style="position: absolute; padding-top: 5px;"></div><div style="float: right; text-align: right; padding-bottom: 2px; padding-right: 5px; font-weight: normal;"><i>Query Completed in <span id="queryms"><?php print $duration; ?></span> Seconds</i></div></td></tr>
+		<tr class="luminum-bar" style="height: 35px;"><td colspan="8"><div style="position: absolute; padding-top: 5px;"></div><div style="float: right; text-align: right; padding-bottom: 2px; padding-right: 5px; font-weight: normal;"><i>Query Completed in <span id="queryms"><?php print $duration; ?></span> Seconds</i></div></td></tr>
 		</table>
 	</div>
 
@@ -45,20 +48,18 @@ $actioncount = 0;
 
 var ahConfig = {
 	emptyMessage: 'No Results',
-	searchKeys: ['hostname', 'package', 'status', 'type', 'start', 'end'],
+	searchKeys: ['hostname', 'package', 'issuer', 'status', 'type', 'start', 'end'],
 	columns: [
 		{ type: 'checkbox', width: '15px', inputClass: 'ahrow', idPrefix: 'ID',
 		  header: '<input id="ahselectall" type="checkbox">' },
 		{ key: 'status', label: 'Status', width: '75px', align: 'center',
 		  render: function (row) { return ahStatusCell(row); } },
 		{ key: 'package', label: 'Name' },
+		{ key: 'issuer', label: 'Issuer', width: '120px' },
 		{ key: 'type', label: 'Type', width: '75px' },
-		{ key: 'hostname', label: 'Endpoint', width: '100px' },
+		{ key: 'hostname', label: 'Targeted', width: '100px' },
 		{ key: 'start', label: 'Start Date', width: '150px' },
-		{ key: 'end', label: 'End Date', width: '150px' },
-		{ key: 'lastmod', label: 'Last Modification', width: '150px' },
-		{ key: 'source', label: 'Modified By', width: '120px',
-		  render: function (row) { return ahSourceCell(row); } }
+		{ key: 'end', label: 'End Date', width: '150px' }
 	]
 };
 
@@ -67,23 +68,34 @@ var ahData = null;
 var ahTableEl = document.getElementById('ahtable');
 var ahTableBody = ahTableEl.querySelector('tbody[data-luminum-body]');
 
-function ahStatusCell(row) {
-	var color = { DONE: '#0ec940', FAILED: '#cf1104', TIMEDOUT: '#cf1104', 'IN PROGRESS': '#f0ad4e', PENDING: '#ccc' }[row.status] || '#ccc';
-	return '<span style="color: ' + color + '; font-weight: bold;">' + LuminumTable.escapeHTML(row.status) + '</span>';
-}
+// The status icon: clock (Pending), play (Running), pause (Paused), stop
+// (Stopped - the terminal states DONE, FAILED, and TIMEDOUT). The icon is
+// sized to the row's height after the render (ahSizeStatusIcons).
+var ahStatusIcons = {
+	PENDING: 'clock.png',
+	'IN PROGRESS': 'play.png',
+	PAUSED: 'pause.png',
+	DONE: 'stop.png',
+	FAILED: 'stop.png',
+	TIMEDOUT: 'stop.png'
+};
 
-function ahSourceCell(row) {
-	if (row.source === null || row.source === undefined) { return ''; }
-	return row.source === 0 ? 'server' : ('peer ' + row.source);
+function ahStatusCell(row) {
+	var icon = ahStatusIcons[row.status] || 'clock.png';
+	// The icons are 200x200: left unsized they would scale to the column's
+	// width and grow the row to fit them. The 1px placeholder keeps the row
+	// at its text-driven height until ahSizeStatusIcons sets the final size.
+	// Block-level (centered with margin auto) so the icon's height is the
+	// cell's content height exactly - an inline image would add the font's
+	// descent to its line box and grow the row past the measured height.
+	return '<img class="ahstatus" src="icons/' + icon + '" alt="' + LuminumTable.escapeHTML(row.status) + '" title="' + LuminumTable.escapeHTML(row.status) + '" style="display: block; margin: 0 auto; height: 1px;">';
 }
 
 // Map an API action to a table row. The dates come pre-formatted from the
-// API (the console's timezone); the re-route count folds into the Type cell.
-// The action id (the shared BATCH, or the command's QID for a
-// single-endpoint deploy) is the Action Info details page's key.
+// API (the console's timezone). The action id (the shared BATCH, or the
+// command's QID for a single-endpoint deploy) is the Action Info details
+// page's key.
 function ahMapAction(a) {
-	var type = 'deploy';
-	if (a.reroutes > 0) { type += ' (' + a.reroutes + ' re-route' + (a.reroutes > 1 ? 's' : '') + ')'; }
 	return {
 		id: a.command,
 		aid: a.action,
@@ -91,18 +103,32 @@ function ahMapAction(a) {
 		package: a.package,
 		pkgid: a.pkgid,
 		hostname: a.hostname,
-		type: type,
+		issuer: a.issuer,
+		type: a.type || 'Ad-Hoc',
 		start: a.created || '',
-		end: a.ended || '',
-		lastmod: a.lastmod || '',
-		source: a.source
+		end: a.ended || ''
 	};
+}
+
+// Size the status icons to their row's height: the row's size is set by the
+// text cells (the 14px row font plus the cell's padding and border), so the
+// icon's height is the row's inner height - its offsetHeight minus the
+// cell's 5px top/bottom padding and 1px top/bottom border - and the icon
+// fills the row vertically. Measured right after the render, while the
+// icons are still at their 1px placeholder size, so the measurement is the
+// text-driven height and setting the icons does not grow the rows.
+function ahSizeStatusIcons() {
+	Array.prototype.forEach.call(ahTableBody.querySelectorAll('tr.luminum-row'), function (tr) {
+		var img = tr.querySelector('img.ahstatus');
+		if (img) { img.style.height = (tr.offsetHeight - 12) + 'px'; }
+	});
 }
 
 function ahApply() {
 	if (!ahData) { return; }
 	var rows = ahData.actions.map(ahMapAction);
 	LuminumTable.render(ahTableEl, ahConfig, { rows: rows }, ahState);
+	ahSizeStatusIcons();
 	var visible = LuminumTable.filterRows(rows, ahConfig, ahState);
 	var sel = 0;
 	rows.forEach(function (r) { if (ahState.selected[r.id]) { sel++; } });

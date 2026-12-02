@@ -14,10 +14,11 @@
 // Each action carries its target endpoints (UID, hostname - one per
 // re-route chain), package (pkgid, name), the issuing operator (the
 // enqueuing console user, COMMANDS.USERID resolved through AUTH.USERS),
-// the start (the first enqueued command's CREATED) and end (the last
-// terminal transfer) dates, the last modification (the newest transfer
-// report), the serving source of the final transfer (SRCUID - 0 is the
-// server), and the re-route count.
+// the type (Ad-Hoc - Scheduled and Recurring light up with the repeat
+// schedule), the start (the first enqueued command's CREATED) and end
+// (the last terminal transfer) dates, the last modification (the newest
+// transfer report), the serving source of the final transfer (SRCUID - 0
+// is the server), and the re-route count.
 //
 // Every endpoint carries its derived status, folded from the per-file
 // P2PTRANSFERS rows (the rows the broker folds from the client's
@@ -276,6 +277,10 @@ foreach ($aid_list as $aid) {
 		'status' => $status,
 		'actionstatus' => $actionstatus,
 		'issuer' => ($userid !== null && isset($users[$userid])) ? $users[$userid] : null,
+		// The action's type (the Action History table's Type column): every
+		// deploy enqueued from the console is Ad-Hoc; Scheduled and Recurring
+		// derive from the repeat schedule (interval) when that feature lands.
+		'type' => 'Ad-Hoc',
 		// No backing data yet: the interval (the action's repeat schedule),
 		// the distribution, and the description light up when those features
 		// land.

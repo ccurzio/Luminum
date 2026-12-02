@@ -400,6 +400,7 @@ assert a["pkgid"] == int("980501"), a
 assert a["status"] == "IN PROGRESS", a
 assert a["actionstatus"] == "Open", a
 assert a["issuer"] == "deployadmin", a
+assert a["type"] == "Ad-Hoc", a
 assert a["interval"] is None and a["distribute"] is None and a["description"] is None, a
 assert a["reroutes"] == 0, a
 assert a["source"] is None, a

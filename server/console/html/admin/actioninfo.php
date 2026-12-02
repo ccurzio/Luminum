@@ -230,7 +230,11 @@ document.getElementById('aitable-head').innerHTML = LuminumTable.headerHTML(aiCo
 aiTableBody.addEventListener('change', function (e) {
 	if (e.target.classList.contains('airow')) {
 		aiState.selected[e.target.dataset.id] = e.target.checked;
-		aiUpdateButtons();
+		// Re-render immediately: the selection highlight is painted by the
+		// render (the ROW_SELECTED background), so without the apply it only
+		// shows up on the next poll (a second away while the action runs,
+		// five once it is complete). aiApply also updates the button.
+		aiApply();
 	}
 });
 document.getElementById('aiselectall').addEventListener('change', function (e) {
