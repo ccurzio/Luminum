@@ -509,8 +509,10 @@ assert pkgs[noos]["os"] == ["Windows"], pkgs[noos]
 assert data["count"] == len(data["packages"]), data["count"]
 EOF
 check "packages API lists the catalog with per-package OSes" $? "$(cat "$SCRATCH/pkgs.json")"
+# The listing is GET-only: a POST (the delete action's endpoint, covered by
+# console_package_delete_test.sh) must clear the CSRF gate first.
 code=$(curl -s -o "$SCRATCH/pkgs-get.json" -w '%{http_code}' -b "$JAR_ADMIN" -X POST "$BASE/api/packages.php")
-check "packages API rejects POST (405)" $([ "$code" = "405" ]; echo $?) "got: $code"
+check "packages API rejects a POST without the CSRF token (403)" $([ "$code" = "403" ]; echo $?) "got: $code"
 
 echo "------------------------------------------------------------"
 if [ "$FAILURES" -gt 0 ]; then
