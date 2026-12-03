@@ -654,6 +654,21 @@ code=$(curl -k -s -o "$RUN/sensor-new-def.html" -w '%{http_code}' -b "$RUN/cooki
 csetline=$(sed -n '/<select id="contentset"/,/<\/select>/p' "$RUN/sensor-new-def.html" 2>/dev/null)
 check "console: the create form preselects the default content set from the server options" \
     $([ "$code" = "200" ] && printf '%s\n' "$csetline" | grep -q "value=\"$CSET_ID\" selected=\"selected\""; echo $?) "got: $csetline"
+# The category select is populated client-side from an embedded per-set
+# catalog (set id -> [[row id, name], ...]): the form's JS repopulates the
+# select from it on load and on every content set change (resetting to
+# (None), since the prior category belongs to the other set). The catalog
+# must carry the default set's installer-seeded starter categories.
+check "console: the sensor form embeds the per-set category catalog with the default set's categories" \
+    $(grep -qF "var csetCats = {" "$RUN/sensor-new-def.html" 2>/dev/null \
+        && grep -qF "\"$CSET_ID\":[" "$RUN/sensor-new-def.html" 2>/dev/null \
+        && grep -qF '"General"' "$RUN/sensor-new-def.html" 2>/dev/null \
+        && grep -qF '"Operating System"' "$RUN/sensor-new-def.html" 2>/dev/null \
+        && grep -qF '"Network"' "$RUN/sensor-new-def.html" 2>/dev/null; echo $?)
+check "console: the sensor form repopulates the category select on a content set change" \
+    $(grep -qF 'function renderCsetCats' "$RUN/sensor-new-def.html" 2>/dev/null \
+        && grep -qF "renderCsetCats(this.value, 'none')" "$RUN/sensor-new-def.html" 2>/dev/null \
+        && grep -qF 'renderCsetCats(document.getElementById('"'"'contentset'"'"').value)' "$RUN/sensor-new-def.html" 2>/dev/null; echo $?)
 # A bool sensor: the form disables Case Sensitive and Split Results, and
 # the validator ignores posted values for both (USECASE/CSPLIT store 0).
 code=$(curl -k -s -D "$RUN/sensor-bool-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
@@ -842,6 +857,20 @@ grep -q 'id="ctint" name="ctint" tabindex="6"' "$RUN/package-new.html" 2>/dev/nu
 grep -q 'id="contentset" name="contentset" tabindex="7"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
 grep -q 'id="category" name="category" tabindex="8"' "$RUN/package-new.html" 2>/dev/null || tabflag=1
 check "console: the package form's top fields tab in label order (tabindex 1-8)" "$tabflag"
+# The category select is populated client-side from the same embedded
+# per-set catalog the sensor form carries (the form's JS repopulates the
+# select on load and on every content set change); the catalog must carry
+# the default set's installer-seeded starter categories.
+check "console: the package form embeds the per-set category catalog with the default set's categories" \
+    $(grep -qF "var csetCats = {" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "\"$CSET_ID\":[" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF '"General"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF '"Operating System"' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF '"Network"' "$RUN/package-new.html" 2>/dev/null; echo $?)
+check "console: the package form repopulates the category select on a content set change" \
+    $(grep -qF 'function renderCsetCats' "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF "renderCsetCats(this.value, 'none')" "$RUN/package-new.html" 2>/dev/null \
+        && grep -qF 'renderCsetCats(document.getElementById('"'"'contentset'"'"').value)' "$RUN/package-new.html" 2>/dev/null; echo $?)
 # The Add File / Remove All buttons sit under the Files select (the
 # select's own column), not in a row of their own below the panel: in
 # document order each OS's select precedes its Add File button, which
@@ -1270,6 +1299,12 @@ check "console: fourth edit (history disabled) POST redirects (302)" $([ "$code"
 check "history disabled: the edit applies but no revision is snapshotted (PKGREVS=0)" \
     $([ "$(dbq "select if(DESCRIPTION='Edited with history disabled' and LSCRIPT='echo edit-probe-45','yes','no') from CONTENT.PACKAGES where ID='$PKG_EDIT_ID';")" = "yes" ] \
         && [ "$(dbq "select count(*) from CONTENT.PACKAGEHISTORY where ID='$PKG_EDIT_ID';")" = "2" ]; echo $?)
+# With history disabled the edit form renders no Revisions select, even
+# though prior revisions still exist in PACKAGEHISTORY.
+code=$(curl -k -s -o "$RUN/package-edit-nohist.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=packages&action=edit&id=$PKG_EDIT_ID")
+check "history disabled: the edit form renders no Revisions select (PKGREVS=0)" \
+    $([ "$code" = "200" ] && ! grep -q 'id="revisions"' "$RUN/package-edit-nohist.html" 2>/dev/null; echo $?) "got: $code"
 dbq "update SYSTEM.CONFIG set CVAL='5' where CKEY='PKGREVS';"
 
 # The list's Edit Selected button: enabled only for a single selection, and
@@ -2165,6 +2200,53 @@ check "console: platform-less edit redirected with err=os" \
     $(grep -qi "Location:.*action=edit&id=$SENSOR_X&err=os" "$RUN/sensor-edit-os.hdr" 2>/dev/null; echo $?)
 check "platform-less edit changed nothing" \
     $([ "$(dbq "select if(DESCRIPTION='Edited twice by the deploy test' and LSCRIPT='echo edit-probe-43','yes','no') from CONTENT.SENSORS where ID='$SENSOR_X';")" = "yes" ]; echo $?)
+
+# Enforce the retention count: set SENREVS to 2, do a third edit, and verify
+# only the two newest revisions survive (the oldest is pruned).
+dbq "update SYSTEM.CONFIG set CVAL='2' where CKEY='SENREVS';"
+code=$(curl -k -s -D "$RUN/sensor-edit3-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "sensorid=$SENSOR_X" \
+    --data-urlencode "pkgname=Deploy Edit Sensor" \
+    --data-urlencode "pkgdesc=Edited three times by the deploy test" \
+    --data-urlencode "timeout=45" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "rtype=text" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lstype=shell" \
+    --data-urlencode "lscript=echo edit-probe-44" \
+    "https://127.0.0.1:$WPORT/admin/sensors.php")
+check "console: third edit (retention) POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "retention: only the two newest revisions survive (SENREVS=2)" \
+    $([ "$(dbq "select group_concat(REV order by REV) from CONTENT.SENSORHISTORY where ID='$SENSOR_X';")" = "2,3" ]; echo $?)
+# History disabled (SENREVS=0): the edit still applies, no revision is
+# snapshotted, and the edit form renders no Revisions select.
+dbq "update SYSTEM.CONFIG set CVAL='0' where CKEY='SENREVS';"
+code=$(curl -k -s -D "$RUN/sensor-edit4-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "sensorid=$SENSOR_X" \
+    --data-urlencode "pkgname=Deploy Edit Sensor" \
+    --data-urlencode "pkgdesc=Edited with history disabled" \
+    --data-urlencode "timeout=45" \
+    --data-urlencode "tint=sec" \
+    --data-urlencode "rtype=text" \
+    --data-urlencode "contentset=$CSET_ID" \
+    --data-urlencode "category=none" \
+    --data-urlencode "leselect=on" \
+    --data-urlencode "lstype=shell" \
+    --data-urlencode "lscript=echo edit-probe-45" \
+    "https://127.0.0.1:$WPORT/admin/sensors.php")
+check "console: fourth edit (history disabled) POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "history disabled: the edit applies but no revision is snapshotted (SENREVS=0)" \
+    $([ "$(dbq "select if(DESCRIPTION='Edited with history disabled' and LSCRIPT='echo edit-probe-45','yes','no') from CONTENT.SENSORS where ID='$SENSOR_X';")" = "yes" ] \
+        && [ "$(dbq "select count(*) from CONTENT.SENSORHISTORY where ID='$SENSOR_X';")" = "2" ]; echo $?)
+code=$(curl -k -s -o "$RUN/sensor-edit-nohist.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=sensors&action=edit&id=$SENSOR_X")
+check "history disabled: the edit form renders no Revisions select (SENREVS=0)" \
+    $([ "$code" = "200" ] && ! grep -q 'id="revisions"' "$RUN/sensor-edit-nohist.html" 2>/dev/null; echo $?) "got: $code"
+dbq "update SYSTEM.CONFIG set CVAL='5' where CKEY='SENREVS';"
 
 # An edit POST for a nonexistent sensor bounces to the list and inserts nothing.
 code=$(curl -k -s -D "$RUN/sensor-edit-ghost.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \

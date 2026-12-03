@@ -78,22 +78,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 	}
 	if ($editid !== null) {
 		$sv = function ($x) use ($eg) { return $x === null ? 'null' : "'" . $eg($x) . "'"; };
-		// Revision history: snapshot the pre-edit state into SENSORHISTORY
-		// (REV = the next number for this sensor) before the UPDATE applies
-		// the new values, so the edit form's Revisions select can roll the
-		// code back to any prior version.
-		$nextrev = 1;
-		$revq = mysqli_query($db, "select COALESCE(MAX(REV), 0) from SENSORHISTORY where ID = $editid");
-		if ($revq && ($rrow = $revq->fetch_row()) !== null) { $nextrev = (int)$rrow[0] + 1; }
-		$curq = mysqli_query($db, "select NAME,DESCRIPTION,CSET,CATEGORY,TIMEOUT,MSTYPE,MSCRIPT,LSTYPE,LSCRIPT,WSTYPE,WSCRIPT,RTYPE,USECASE,CSPLIT,DELIMITER,OUTCOLS,WITHPARAMS from SENSORS where ID = $editid");
-		if ($curq && ($crow = $curq->fetch_assoc()) !== null) {
-			$revins = "insert into SENSORHISTORY (ID,REV,NAME,DESCRIPTION,CSET,CATEGORY,TIMEOUT,MSTYPE,MSCRIPT,LSTYPE,LSCRIPT,WSTYPE,WSCRIPT,RTYPE,USECASE,CSPLIT,DELIMITER,OUTCOLS,WITHPARAMS,TIMESTAMP,EDITOR) values ("
-				. $editid . "," . $nextrev . ",'" . $eg($crow['NAME']) . "','" . $eg($crow['DESCRIPTION']) . "'," . (int)$crow['CSET'] . ","
-				. ($crow['CATEGORY'] === null ? 'null' : (int)$crow['CATEGORY']) . ",'" . $eg($crow['TIMEOUT']) . "',"
-				. $sv($crow['MSTYPE']) . "," . $sv($crow['MSCRIPT']) . "," . $sv($crow['LSTYPE']) . "," . $sv($crow['LSCRIPT']) . ","
-				. $sv($crow['WSTYPE']) . "," . $sv($crow['WSCRIPT']) . ",'" . $eg($crow['RTYPE']) . "'," . (int)$crow['USECASE'] . ","
-				. (int)$crow['CSPLIT'] . "," . $sv($crow['DELIMITER']) . "," . $sv($crow['OUTCOLS']) . "," . (int)$crow['WITHPARAMS'] . ",now()," . (int)$urow['ID'] . ")";
-			if (!mysqli_query($db, $revins)) {
+		// The retention count (SYSTEM.CONFIG SENREVS): 0/absent disables
+		// history (no snapshot is taken), > 0 keeps the newest N revisions.
+		$keep = 0;
+		$kq = mysqli_query($db, "select CVAL from SYSTEM.CONFIG where CKEY = 'SENREVS'");
+		if ($kq && ($krow = $kq->fetch_assoc()) !== null && ctype_digit($krow['CVAL'])) { $keep = (int)$krow['CVAL']; }
+		if ($keep > 0) {
+			// Revision history: snapshot the pre-edit state into
+			// SENSORHISTORY (REV = the next number for this sensor) before
+			// the UPDATE applies the new values, so the edit form's
+			// Revisions select can roll the code back to any prior version.
+			$nextrev = 1;
+			$revq = mysqli_query($db, "select COALESCE(MAX(REV), 0) from SENSORHISTORY where ID = $editid");
+			if ($revq && ($rrow = $revq->fetch_row()) !== null) { $nextrev = (int)$rrow[0] + 1; }
+			$curq = mysqli_query($db, "select NAME,DESCRIPTION,CSET,CATEGORY,TIMEOUT,MSTYPE,MSCRIPT,LSTYPE,LSCRIPT,WSTYPE,WSCRIPT,RTYPE,USECASE,CSPLIT,DELIMITER,OUTCOLS,WITHPARAMS from SENSORS where ID = $editid");
+			if ($curq && ($crow = $curq->fetch_assoc()) !== null) {
+				$revins = "insert into SENSORHISTORY (ID,REV,NAME,DESCRIPTION,CSET,CATEGORY,TIMEOUT,MSTYPE,MSCRIPT,LSTYPE,LSCRIPT,WSTYPE,WSCRIPT,RTYPE,USECASE,CSPLIT,DELIMITER,OUTCOLS,WITHPARAMS,TIMESTAMP,EDITOR) values ("
+					. $editid . "," . $nextrev . ",'" . $eg($crow['NAME']) . "','" . $eg($crow['DESCRIPTION']) . "'," . (int)$crow['CSET'] . ","
+					. ($crow['CATEGORY'] === null ? 'null' : (int)$crow['CATEGORY']) . ",'" . $eg($crow['TIMEOUT']) . "',"
+					. $sv($crow['MSTYPE']) . "," . $sv($crow['MSCRIPT']) . "," . $sv($crow['LSTYPE']) . "," . $sv($crow['LSCRIPT']) . ","
+					. $sv($crow['WSTYPE']) . "," . $sv($crow['WSCRIPT']) . ",'" . $eg($crow['RTYPE']) . "'," . (int)$crow['USECASE'] . ","
+					. (int)$crow['CSPLIT'] . "," . $sv($crow['DELIMITER']) . "," . $sv($crow['OUTCOLS']) . "," . (int)$crow['WITHPARAMS'] . ",now()," . (int)$urow['ID'] . ")";
+				if (!mysqli_query($db, $revins)) {
+					header('Location: /index.php?view=sensors&action=' . $back . '&err=save');
+					exit;
+				}
+			}
+			// Enforce the retention: keep only the newest N revisions,
+			// deleting the oldest beyond the count.
+			$keeprevs = "select REV from (select REV from SENSORHISTORY where ID = $editid order by REV desc limit $keep) t";
+			$prune = "delete from SENSORHISTORY where ID = $editid and REV not in ($keeprevs)";
+			if (!mysqli_query($db, $prune)) {
 				header('Location: /index.php?view=sensors&action=' . $back . '&err=save');
 				exit;
 			}
@@ -250,6 +265,16 @@ $sensorcount = mysqli_num_rows($sensorquery);
 			$sr = $qs ? $qs->fetch_assoc() : null;
 			if ($sr !== null) { $csetname = $sr['NAME']; }
 		}
+		// The per-set category catalog for the form's category select:
+		// every CATEGORIES row grouped by its set, embedded in the page so
+		// the select can be repopulated when the content set changes
+		// without a round trip. Covers sets the select does not offer too
+		// (the edit form's current set, e.g. "Luminum Core").
+		$csetcats = [];
+		$catq = mysqli_query($db, "select CSID,ID,NAME from CATEGORIES order by NAME");
+		while ($ccrow = mysqli_fetch_assoc($catq)) {
+			$csetcats[(int)$ccrow['CSID']][] = [(int)$ccrow['ID'], $ccrow['NAME']];
+		}
 		// The stored per-OS type/script pairs for the ace editors (null on
 		// the create form); the init block at the bottom of the form loads
 		// them into the editors.
@@ -269,6 +294,11 @@ $sensorcount = mysqli_num_rows($sensorquery);
 					: null,
 			];
 		}
+		// The retention count (SYSTEM.CONFIG SENREVS): 0/absent disables
+		// history, and the Revisions select is not rendered.
+		$senrevs = 0;
+		$kq = mysqli_query($db, "select CVAL from SYSTEM.CONFIG where CKEY = 'SENREVS'");
+		if ($kq && ($krow = $kq->fetch_assoc()) !== null && ctype_digit($krow['CVAL'])) { $senrevs = (int)$krow['CVAL']; }
 		// The sensor's prior revisions (newest first): each snapshot's
 		// datetime labels a Revisions select option, and the embedded
 		// payload carries the per-OS type/script pairs so selecting a
@@ -389,7 +419,7 @@ $sensorcount = mysqli_num_rows($sensorquery);
 			<tr><td style="background-color: #494a69; font-weight: normal;">Mac</td><td id="men" style="text-align: center; background-color: #494a69; font-weight: normal;"><span style="font-weight: bold; font-size: 13px; color: #cf1104;">&#10060;</span></td><td id="msize" style="background-color: #494a69; font-weight: normal; text-align: center;"></td></tr>
 			<tr><td style="background-color: #494a69; font-weight: normal;">Windows</td><td id="wen" style="text-align: center; background-color: #494a69; font-weight: normal;"><span style="font-weight: bold; font-size: 13px; color: #cf1104;">&#10060;</span></td><td id="wsize" style="background-color: #494a69; font-weight: normal; text-align: center;"></td></tr>
 			</table>
-			<?php if ($sensor !== null && count($revisions) > 0): ?>
+			<?php if ($sensor !== null && $senrevs > 0 && count($revisions) > 0): ?>
 			<div style="margin-top: 20px;">
 				<span style="color: #444; font-weight: bold;">Revisions:</span><br>
 				<select id="revisions" size="5" style="width: 250px; font-size: 15px; margin-top: 5px;">
@@ -480,6 +510,10 @@ var editData = <?php print $editdata === null ? 'null' : json_encode($editdata, 
 // sensor with no history); each entry carries the per-OS type/script pairs
 // so the Revisions select can load a snapshot without a round trip.
 var revisionData = <?php print json_encode($revisions, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+// The per-set category catalog (set id -> [[CATEGORIES row id, name], ...]);
+// the category select is repopulated from it when the content set changes.
+var csetCats = <?php print json_encode($csetcats, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 
 const tiElement = document.getElementById('timeout');
 
@@ -945,6 +979,29 @@ function formCheck() {
 	else { saveBtn.disabled = true; }
 	}
 
+// Repopulate the category select from the selected content set's
+// categories (the embedded catalog); "(None)" always leads. $force, when
+// given, is the option to select - a content set change resets to "none"
+// because the prior category belongs to the other set; otherwise the
+// current selection is kept when it still exists (the edit form's stored
+// category).
+function renderCsetCats(csid, $force) {
+	var sel = document.getElementById('category');
+	var keep = ($force !== undefined) ? $force : sel.value;
+	sel.innerHTML = '<option value="none">(None)</option>';
+	(csetCats[csid] || []).forEach(function (c) {
+		var opt = document.createElement('option');
+		opt.value = String(c[0]);
+		opt.textContent = c[1];
+		sel.appendChild(opt);
+		});
+	if (keep !== 'none' && sel.querySelector('option[value="' + keep + '"]')) { sel.value = keep; }
+	}
+
+document.getElementById('contentset').addEventListener('change', function () {
+	renderCsetCats(this.value, 'none');
+	});
+
 document.querySelector('#nsform input[name="pkgname"]').addEventListener('input', formCheck);
 document.querySelector('#nsform input[name="pkgdesc"]').addEventListener('input', formCheck);
 ['tint', 'rtype', 'contentset', 'category'].forEach(id => document.getElementById(id).addEventListener('change', formCheck));
@@ -987,6 +1044,10 @@ else {
 	disableEditor('Mac');
 	disableEditor('Windows');
 	}
+// Populate the category select from the pre-selected content set's
+// categories (the edit form's stored category, when one is selected in
+// the markup, is kept).
+renderCsetCats(document.getElementById('contentset').value);
 formCheck();
 // The stored values are loaded; from here on, any change is a user change.
 formReady = true;

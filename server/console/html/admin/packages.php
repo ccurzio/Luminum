@@ -443,6 +443,11 @@ if (pkgDeleteBtn) {
 				$pkgfiles[$oskey][] = ['fileid' => (int)$pfrow['FILEID'], 'name' => $pfrow['NAME'], 'size' => (int)$pfrow['SIZE']];
 			}
 		}
+		// The retention count (SYSTEM.CONFIG PKGREVS): 0/absent disables
+		// history, and the Revisions select is not rendered.
+		$pkgrevs = 0;
+		$kq = mysqli_query($db, "select CVAL from SYSTEM.CONFIG where CKEY = 'PKGREVS'");
+		if ($kq && ($krow = $kq->fetch_assoc()) !== null && ctype_digit($krow['CVAL'])) { $pkgrevs = (int)$krow['CVAL']; }
 		// The package's prior revisions (newest first): each snapshot's
 		// datetime labels a Revisions select option, and the embedded
 		// payload carries the per-OS command + file list so selecting a
@@ -486,6 +491,16 @@ if (pkgDeleteBtn) {
 			$qs = mysqli_query($db, "select NAME from SETS where ID = " . (int)$pkg['CSET']);
 			$sr = $qs ? $qs->fetch_assoc() : null;
 			if ($sr !== null) { $csetname = $sr['NAME']; }
+		}
+		// The per-set category catalog for the form's category select:
+		// every CATEGORIES row grouped by its set, embedded in the page so
+		// the select can be repopulated when the content set changes
+		// without a round trip. Covers sets the select does not offer too
+		// (the edit form's current set, e.g. "Luminum Core").
+		$csetcats = [];
+		$catq = mysqli_query($db, "select CSID,ID,NAME from CATEGORIES order by NAME");
+		while ($ccrow = mysqli_fetch_assoc($catq)) {
+			$csetcats[(int)$ccrow['CSID']][] = [(int)$ccrow['ID'], $ccrow['NAME']];
 		}
 		// The edit form's JS payload (null on the create form): the package's
 		// current per-OS state, loaded into the form on page load.
@@ -583,7 +598,7 @@ if (pkgDeleteBtn) {
 			<tr><td style="background-color: #494a69; font-weight: normal;">Mac</td><td id="men" style="text-align: center; background-color: #494a69; font-size: 13px;"><span style="font-weight: bold; font-size: 13px; color: #cf1104;">&#10060;</span></td><td id="msize" style="background-color: #494a69; font-weight: normal;"></tr>
 			<tr><td style="background-color: #494a69; font-weight: normal;">Windows</td><td id="wen" style="text-align: center; background-color: #494a69; font-size: 13px;"><span style="font-weight: bold; font-size: 13px; color: #cf1104;">&#10060;</span></td><td id="wsize" style="background-color: #494a69; font-weight: normal;"></tr>
 			</table>
-			<?php if ($pkg !== null && count($revisions) > 0): ?>
+			<?php if ($pkg !== null && $pkgrevs > 0 && count($revisions) > 0): ?>
 			<div style="margin-top: 20px;">
 				<span style="color: #444; font-weight: bold;">Revisions:</span><br>
 				<select id="revisions" size="5" style="width: 250px; font-size: 15px; margin-top: 5px;">
@@ -694,6 +709,10 @@ if (pkgDeleteBtn) {
 // The selected package's current per-OS state (null on the create form);
 // the init block at the bottom of this script loads it into the form.
 var editData = <?php print $editdata === null ? 'null' : json_encode($editdata, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+// The per-set category catalog (set id -> [[CATEGORIES row id, name], ...]);
+// the category select is repopulated from it when the content set changes.
+var csetCats = <?php print json_encode($csetcats, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 
 // The package's prior revisions (null/empty on the create form and for a
 // package with no history); each entry carries the per-OS command + file
@@ -1151,6 +1170,29 @@ document.getElementById('save').addEventListener('click', function (e) {
 	});
 	});
 
+// Repopulate the category select from the selected content set's
+// categories (the embedded catalog); "(None)" always leads. $force, when
+// given, is the option to select - a content set change resets to "none"
+// because the prior category belongs to the other set; otherwise the
+// current selection is kept when it still exists (the edit form's stored
+// category).
+function renderCsetCats(csid, $force) {
+	var sel = document.getElementById('category');
+	var keep = ($force !== undefined) ? $force : sel.value;
+	sel.innerHTML = '<option value="none">(None)</option>';
+	(csetCats[csid] || []).forEach(function (c) {
+		var opt = document.createElement('option');
+		opt.value = String(c[0]);
+		opt.textContent = c[1];
+		sel.appendChild(opt);
+		});
+	if (keep !== 'none' && sel.querySelector('option[value="' + keep + '"]')) { sel.value = keep; }
+	}
+
+document.getElementById('contentset').addEventListener('change', function () {
+	renderCsetCats(this.value, 'none');
+	});
+
 document.querySelector('#npform input[name="pkgname"]').addEventListener('input', formCheck);
 document.querySelector('#npform input[name="pkgdesc"]').addEventListener('input', formCheck);
 ['tint', 'ctint', 'contentset', 'category'].forEach(id => document.getElementById(id).addEventListener('change', formCheck));
@@ -1167,6 +1209,10 @@ if (editData) {
 	// the package does not define stay disabled.
 	loadRevisionState(editData);
 }
+// Populate the category select from the pre-selected content set's
+// categories (the edit form's stored category, when one is selected in
+// the markup, is kept).
+renderCsetCats(document.getElementById('contentset').value);
 formCheck();
 // The stored values are loaded; from here on, any change is a user change.
 formReady = true;
