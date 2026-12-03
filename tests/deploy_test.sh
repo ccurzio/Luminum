@@ -1713,11 +1713,12 @@ i3 = html.find('>Get Info</button>')
 assert 0 <= i1 < i2 < i3, (i1, i2, i3)
 EOF
 check "console: action history carries the Stop Selected button between Reissue and Get Info" $?
-check "console: action history renders the status as a row-height icon (clock/play/pause/stop)" \
+check "console: action history renders the status as a row-height icon (clock/play/pause/failed/timeout)" \
     $(grep -qF "'clock.png'" "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF "'play.png'" "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF "'pause.png'" "$RUN/actionhistory.html" 2>/dev/null \
-        && grep -qF "'stop.png'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "'failed.png'" "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "'timeout.png'" "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF 'ahSizeStatusIcons' "$RUN/actionhistory.html" 2>/dev/null; echo $?)
 
 # The Action Information details page (the "Get Info" target): without an

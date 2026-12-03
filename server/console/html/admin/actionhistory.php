@@ -11,9 +11,9 @@
 // CLIENTS.P2PTRANSFERS rows (closed to DONE/FAILED/TIMEDOUT by the terminal
 // reports and the sweep), and reports the re-route count. The Status column
 // renders the action's status as an icon (clock = Pending, play = Running,
-// pause = Paused, stop = Stopped - the failed and expired terminal states)
-// sized to the row's height; a completed action (DONE) shows an em dash in
-// the table's data text color instead. The "Get Info"
+// pause = Paused, failed = Failed, timeout = Timed Out - the two terminal
+// failure states) sized to the row's height; a completed action (DONE)
+// shows an em dash in the table's data text color instead. The "Get Info"
 // button (enabled for
 // one or more selected actions) opens the Action Information page
 // (admin/actioninfo.php) with the selected action ids as one
@@ -77,17 +77,17 @@ var ahData = null;
 var ahTableEl = document.getElementById('ahtable');
 var ahTableBody = ahTableEl.querySelector('tbody[data-luminum-body]');
 
-// The status icon: clock (Pending), play (Running), pause (Paused), stop
-// (Stopped - the FAILED and TIMEDOUT terminal states). A completed action
-// (DONE) renders an em dash in the table's data text color instead of an
-// icon. The icons are sized to the row's height after the render
-// (ahSizeStatusIcons).
+// The status icon: clock (Pending), play (Running), pause (Paused),
+// failed (Failed), timeout (Timed Out - the two terminal failure states).
+// A completed action (DONE) renders an em dash in the table's data text
+// color instead of an icon. The icons are sized to the row's height after
+// the render (ahSizeStatusIcons).
 var ahStatusIcons = {
 	PENDING: { icon: 'clock.png', alt: 'Pending' },
 	'IN PROGRESS': { icon: 'play.png', alt: 'Running' },
 	PAUSED: { icon: 'pause.png', alt: 'Paused' },
-	FAILED: { icon: 'stop.png', alt: 'Stopped' },
-	TIMEDOUT: { icon: 'stop.png', alt: 'Stopped' }
+	FAILED: { icon: 'failed.png', alt: 'Failed' },
+	TIMEDOUT: { icon: 'timeout.png', alt: 'Timed Out' }
 };
 
 function ahStatusCell(row) {
@@ -97,12 +97,13 @@ function ahStatusCell(row) {
 		return '&mdash;';
 	}
 	var s = ahStatusIcons[row.status] || ahStatusIcons.PENDING;
-	// The icons are 200x200: left unsized they would scale to the column's
-	// width and grow the row to fit them. The 1px placeholder keeps the row
-	// at its text-driven height until ahSizeStatusIcons sets the final size.
-	// Block-level (centered with margin auto) so the icon's height is the
-	// cell's content height exactly - an inline image would add the font's
-	// descent to its line box and grow the row past the measured height.
+	// The icons are large (200x200 or 350x350): left unsized they would
+	// scale to the column's width and grow the row to fit them. The 1px
+	// placeholder keeps the row at its text-driven height until
+	// ahSizeStatusIcons sets the final size. Block-level (centered with
+	// margin auto) so the icon's height is the cell's content height
+	// exactly - an inline image would add the font's descent to its line
+	// box and grow the row past the measured height.
 	return '<img class="ahstatus" src="icons/' + s.icon + '" alt="' + s.alt + '" title="' + LuminumTable.escapeHTML(row.status) + '" style="display: block; margin: 0 auto; height: 1px;">';
 }
 
