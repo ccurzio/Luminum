@@ -149,9 +149,13 @@ function cstatusButtons(n) {
 // and the same popup shows no buttons, just the spinner and "Please
 // wait..." - while each selected UID is queued for the broker's MQTT
 // worker, which removes the endpoint (its MQTT credentials and its AUTH and
-// STATUS rows). Once the queueing settles the user is returned to the
-// console: the page reloads, so the deregistered UIDs are gone from the
-// table and the selection is cleared.
+// STATUS rows). The queueing request itself returns as soon as the PENDING
+// row is inserted, so the spinner then keeps polling the client list until
+// the worker has actually removed the endpoints; only then is the user
+// returned to the console (the page reloads, so the deregistered UIDs are
+// gone from the table and the selection is cleared). When some queueing
+// requests failed, the reloaded page reports them: the counts ride the URL
+// and the page shows an error popup with a Close button on load.
 function cstatusDeregister() {
 	var uids = [];
 	for (var k in cstatusState.selected) {
@@ -178,6 +182,7 @@ function cstatusDeregister() {
 					var meta = document.querySelector('meta[name="csrf-token"]');
 					var pending = uids.length;
 					var failed = 0;
+					var okUids = [];
 					uids.forEach(function (uid) {
 						fetch('/api/deregister.php', {
 							method: 'POST',
@@ -189,20 +194,29 @@ function cstatusDeregister() {
 						}).then(function (resp) {
 							return resp.json().then(function (data) {
 								if (!resp.ok || !data.ok) { failed++; }
+								else { okUids.push(uid); }
 							});
 						}).catch(function () { failed++; }).then(function () {
 							pending--;
 							if (pending > 0) { return; }
 							uids.forEach(function (u) { delete cstatusState.selected[u]; });
 							if (failed > 0) {
-								LuminumOverlay.show({
-									title: 'Deregister',
-									message: failed + ' of ' + uids.length + ' endpoint(s) could not be deregistered.',
-									buttons: [{ label: 'OK', onclick: function () { window.location.href = '/index.php?view=endpointstatus'; } }]
-								});
+								// The error is reported by the reloaded page:
+								// the counts ride the URL, which shows the
+								// error popup (Close button) on load. The
+								// spinner first waits for the endpoints that
+								// did queue to be removed, so the reloaded
+								// table already reflects them.
+								var errUrl = '/index.php?view=endpointstatus' +
+									'&deregfail=' + failed + '&dregtotal=' + uids.length;
+								if (okUids.length === 0) {
+									LuminumOverlay.hide();
+									window.location.href = errUrl;
+								} else {
+									cstatusDeregisterWait(okUids, errUrl);
+								}
 							} else {
-								LuminumOverlay.hide();
-								window.location.href = '/index.php?view=endpointstatus';
+								cstatusDeregisterWait(uids);
 							}
 						});
 					});
@@ -210,6 +224,264 @@ function cstatusDeregister() {
 			}
 		]
 	});
+}
+
+// The queueing request answers as soon as the PENDING row is inserted; the
+// removal itself happens when the broker's MQTT worker pumps the queue (its
+// loop runs about once a second), so the "Please wait..." spinner keeps
+// polling the client list until every target UID is actually gone, then
+// returns to the console (the reload clears the table and the selection).
+// A worker started without the mosquitto password file never pumps the
+// queue, so the wait gives up after a deadline and reports that the
+// request is queued but not yet processed instead of spinning forever.
+// doneUrl is the page to return to once the endpoints are gone (the plain
+// console view, or the same view carrying the deregfail/dregtotal counts
+// when some queueing requests failed).
+function cstatusDeregisterWait(uids, doneUrl) {
+	doneUrl = doneUrl || '/index.php?view=endpointstatus';
+	var deadline = Date.now() + 30000;
+	var giveUp = function () {
+		LuminumOverlay.show({
+			title: 'Deregister',
+			message: 'The deregistration request was queued, but the endpoint(s) have not been removed yet. They will be removed once the server processes the request.',
+			buttons: [{ label: 'OK', onclick: function () { window.location.href = doneUrl; } }]
+		});
+	};
+	var check = function () {
+		fetch('/api/clients.php', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+			.then(function (r) { return r.json(); })
+			.then(function (data) {
+				var rows = (data && data.rows) || [];
+				var gone = uids.every(function (uid) {
+					return !rows.some(function (r) { return String(r.id) === String(uid); });
+				});
+				if (gone) {
+					LuminumOverlay.hide();
+					window.location.href = doneUrl;
+					return;
+				}
+				if (Date.now() >= deadline) { giveUp(); return; }
+				setTimeout(check, 1000);
+			})
+			// A transient poll failure is not a reason to give up: retry
+			// until the deadline, then report the queued-but-unprocessed
+			// state either way.
+			.catch(function () {
+				if (Date.now() >= deadline) { giveUp(); } else { setTimeout(check, 1000); }
+			});
+	};
+	check();
+}
+
+// Deregistration error report: when some of the queueing requests failed,
+// the page reloaded with the counts in the URL (deregfail/dregtotal); on
+// load, show the error popup. Close just dismisses it - the table is
+// already reloaded, so no navigation.
+function cstatusDeregisterErrorReport() {
+	var p = new URLSearchParams(window.location.search);
+	var fail = parseInt(p.get('deregfail'), 10);
+	var total = parseInt(p.get('dregtotal'), 10);
+	if (!(fail > 0) || !(total > 0)) { return; }
+	LuminumOverlay.show({
+		title: 'Deregister',
+		message: fail + ' of ' + total + ' endpoint(s) could not be deregistered.',
+		buttons: [{ label: 'Close', onclick: function () { LuminumOverlay.hide(); } }]
+	});
+}
+
+// The filter tables' percentages and counts reflect the rows currently
+// visible in the table (after every filter), not the full client list: a
+// client hidden by the time filter contributes to neither.
+function cstatusOSBreakdown(visible) {
+	var total = visible.length;
+	var counts = { linux: 0, macos: 0, windows: 0 };
+	visible.forEach(function (r) {
+		var k = String(r.platform).toLowerCase();
+		if (counts.hasOwnProperty(k)) { counts[k]++; }
+	});
+	function setRow(prefix, count) {
+		document.getElementById(prefix + 'pct').textContent = total > 0 ? Math.round((count / total) * 10000) / 100 : 0;
+		document.getElementById(prefix + 'count').textContent = count;
+	}
+	setRow('linux', counts.linux);
+	setRow('macos', counts.macos);
+	setRow('win', counts.windows);
+}
+
+function cstatusStateBreakdown(visible) {
+	var total = visible.length;
+	var counts = { green: 0, yellow: 0, red: 0, offline: 0 };
+	visible.forEach(function (r) { counts[LuminumTable.stateBucket(r.state)]++; });
+	// The span ids in the markup (the offline row's count span is "offcount").
+	function setRow(pctId, countId, count) {
+		document.getElementById(pctId).textContent = total > 0 ? Math.round((count / total) * 10000) / 100 : 0;
+		document.getElementById(countId).textContent = count;
+	}
+	setRow('greenpct', 'greencount', counts.green);
+	setRow('yellowpct', 'yellowcount', counts.yellow);
+	setRow('redpct', 'redcount', counts.red);
+	setRow('offlinepct', 'offcount', counts.offline);
+}
+
+// The version filter's rows are generated from the client versions of the
+// rows currently visible in the table (first-appearance order): one row per
+// unique version, checked when that version is selected in the filter. The
+// rows are rebuilt on every apply, so checkbox state and the row highlight
+// come from cstatusState.versions, and the change listener is delegated on
+// the stable table element.
+function cstatusVerBreakdown(visible) {
+	var total = visible.length;
+	var counts = {};
+	var order = [];
+	visible.forEach(function (r) {
+		var v = String(r.clientver);
+		if (!counts.hasOwnProperty(v)) { counts[v] = 0; order.push(v); }
+		counts[v]++;
+	});
+	var html = '';
+	order.forEach(function (v) {
+		var checked = !!cstatusState.versions[v];
+		var bg = checked ? '#686993' : '#494a69';
+		var pct = total > 0 ? Math.round((counts[v] / total) * 10000) / 100 : 0;
+		html += '<tr>' +
+			'<td class="vfilter" style="background-color: ' + bg + '; width: 15px; text-align: center;"><input type="checkbox" class="verchk" data-ver="' + LuminumTable.escapeHTML(v) + '"' + (checked ? ' checked' : '') + '></td>' +
+			'<td class="vfilter" style="background-color: ' + bg + ';">' + LuminumTable.escapeHTML(v) + '</td>' +
+			'<td class="vfilter" style="background-color: ' + bg + '; text-align: center;">' + pct + '%</td>' +
+			'<td class="vfilter" style="background-color: ' + bg + '; text-align: center;">' + counts[v] + '</td>' +
+			'</tr>';
+	});
+	document.getElementById('verrows').innerHTML = html;
+}
+
+// The check-in time filter's cutoff (epoch seconds, or null when the filter
+// is off): the server clock from the latest poll minus the selected number of
+// check-in intervals (CHECKININT minutes, 5 when the config has no valid
+// value), minutes, hours, or days.
+function cstatusCheckinCutoff() {
+	if (!cstatusState.checkin.on || !cstatusData.server_ts) { return null; }
+	var num = cstatusState.checkin.num;
+	var secs;
+	if (cstatusState.checkin.unit === 'minutes') { secs = 60 * num; }
+	else if (cstatusState.checkin.unit === 'hours') { secs = 3600 * num; }
+	else if (cstatusState.checkin.unit === 'days') { secs = 86400 * num; }
+	else { secs = (cstatusData.checkinint || 5) * 60 * num; }
+	return cstatusData.server_ts - secs;
+}
+
+// Re-render the table body and every derived UI element from the current
+// data + state. Called after any data update or state change.
+function cstatusApply() {
+	if (!cstatusData) { return; }
+	cstatusState.checkin.cutoff = cstatusCheckinCutoff();
+	var visible = LuminumTable.filterRows(cstatusData.rows, cstatusConfig, cstatusState);
+	LuminumTable.render(cstableEl, cstatusConfig, cstatusData, cstatusState);
+
+	var selCount = cstatusSelectedCount();
+	document.getElementById('viscount').textContent = visible.length;
+	document.getElementById('totcount').textContent = cstatusData.count;
+	document.getElementById('selcount').textContent = selCount > 0 ? '(' + selCount + ' Selected)' : '';
+	cstatusButtons(selCount);
+	cstatusOSBreakdown(visible);
+	cstatusStateBreakdown(visible);
+	cstatusVerBreakdown(visible);
+	// With no clients the version filter has no rows to offer (its rows are
+	// data-derived), so its label and table hide together. The OS and status
+	// filters keep their static rows (all zeros) and stay visible, label
+	// included.
+	var empty = cstatusData.count === 0;
+	document.getElementById('verfilter').style.display = empty ? 'none' : '';
+	document.getElementById('vertable').style.display = empty ? 'none' : '';
+
+	var allChecked = visible.length > 0 && visible.every(function (r) { return cstatusState.selected[r.id]; });
+	document.getElementById('selectall').checked = allChecked;
+}
+
+function cstatusOSPanelHighlight(fid, checked) {
+	var bg = checked ? '#686993' : '#494a69';
+	var ch = fid === 'filterlinux' ? 'lfilter' : (fid === 'filtermac' ? 'mfilter' : 'wfilter');
+	document.querySelectorAll('.' + ch).forEach(function (el) { el.style.backgroundColor = bg; });
+}
+
+function cstatusStatePanelHighlight(fid, checked) {
+	var bg = checked ? '#686993' : '#494a69';
+	var ch = fid === 'filtergreen' ? 'gfilter' : (fid === 'filteryellow' ? 'yfilter' : (fid === 'filterred' ? 'rfilter' : 'ofilter'));
+	document.querySelectorAll('.' + ch).forEach(function (el) { el.style.backgroundColor = bg; });
+}
+
+function cstatusRefresh() {
+	var btn = document.getElementById('refresh');
+	if (btn.className === 'refresh') { return; }
+	btn.className = 'refresh';
+	btn.style.cursor = 'progress';
+	cstableEl.style.cursor = 'progress';
+	// Restart the footer clock: it ticks from the click and stops when the
+	// refresh's query completes (the poll's onData on success, done on a
+	// failed fetch).
+	cstatusStartClock();
+	var done = function () {
+		cstatusStopClock();
+		btn.className = '';
+		btn.style.cursor = 'pointer';
+		cstableEl.style.cursor = '';
+	};
+	var p = cstatusPoll ? cstatusPoll.refresh() : null;
+	if (p && p.then) { p.then(done, done); } else { done(); }
+}
+
+function checkinform() {
+	var on = document.getElementById('checkinfilter').checked;
+	['intnum', 'filterint', 'fapply'].forEach(function (id) {
+		document.getElementById(id).disabled = on ? false : 'disabled';
+	});
+	if (on) {
+		document.getElementById('intnum').value = '1';
+		document.getElementById('filterint').value = 'reg';
+		cstatusState.checkin.on = true;
+		cstatusState.checkin.num = 1;
+		cstatusState.checkin.unit = 'reg';
+	} else {
+		document.getElementById('intnum').value = '';
+		cstatusState.checkin.on = false;
+	}
+	cstatusApply();
+}
+
+// --- render the static header (contains the select-all checkbox) ----------
+// Must run before the event wiring below, which attaches to #selectall.
+
+document.getElementById('cstable-head').innerHTML = LuminumTable.headerHTML(cstatusConfig);
+
+// Column sort: a header click sorts the table by that column (ascending
+// first, descending on the second click, cleared on the third) and shows
+// the direction arrow in the header. The body is re-rendered from the
+// polled data on every apply, so the sort lives in the state and render()
+// applies it - the click handler only records it.
+LuminumTable.attachHeaderSort(cstableEl, function (sort) {
+	cstatusState.sort = sort;
+	cstatusApply();
+});
+
+// --- event wiring ----------------------------------------------------------
+
+// Row selection (delegated): the body is re-rendered on every poll, so listen
+// on the stable tbody rather than each row.
+cstableBody.addEventListener('change', function (e) {
+	if (e.target.classList.contains('client')) {
+		cstatusState.selected[e.target.dataset.id] = e.target.checked;
+		cstatusApply();
+	}
+});
+
+document.getElementById('selectall').addEventListener('change', function (e) {
+	var visible = cstatusData ? LuminumTable.filterRows(cstatusData.rows, cstatusConfig, cstatusState) : [];
+	visible.forEach(function (r) { cstatusState.selected[r.id] = e.target.checked; });
+	cstatusApply();
+});
+
+// Deregister (rendered only for the Administrator role).
+var deregisterBtn = document.getElementById('deregister');
+if (deregisterBtn) {
+	deregisterBtn.addEventListener('click', cstatusDeregister);
 }
 
 // Deploy Action: opens the Deploy Action page (admin/deploy.php) with the
@@ -314,4 +586,8 @@ cstatusPoll = LuminumTable.poll('/api/clients.php', {
 	onError: function (err) { console.error('Endpoint Status poll failed:', err); }
 });
 cstatusPoll.refresh();
+
+// A failed deregistration reloaded this page with the counts in the URL;
+// report them now that the (reloaded) table is up.
+cstatusDeregisterErrorReport();
 </script>
