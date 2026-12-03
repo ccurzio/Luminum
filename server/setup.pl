@@ -443,7 +443,7 @@ my %opt = (
 	preserve_signing => 0,
 	install_root     => $path,
 	);
-my @valueopts = qw(shost laddr lport waddr wport dbpass dbsocket dbhost dbuser dbadmin dbadminpass adminuser adminpass adminemail perl5lib srcdir certmode keymode cert key keypass);
+my @valueopts = qw(shost laddr lport dcport waddr wport dbpass dbsocket dbhost dbuser dbadmin dbadminpass adminuser adminpass adminemail perl5lib srcdir certmode keymode cert key keypass);
 
 my $root_given = 0;
 my $i = 0;
@@ -522,6 +522,7 @@ Options:
   --shost NAME       server hostname (certificate name; required)
   --laddr ADDR       broker listener address (required)
   --lport N          broker listener port (default 10465)
+  --dcport N         client Direct Connect port (default 10550)
   --waddr ADDR       web console address (default 0.0.0.0)
   --wport N          web console port (default 443)
   --dbuser NAME      database user (default luminum)
@@ -647,6 +648,7 @@ sub buildparams {
 		shost        => $v{shost},
 		laddr        => $v{laddr},
 		lport        => $v{lport} || 10465,
+		dcport       => $v{dcport} || 10550,
 		waddr        => $v{waddr},
 		wport        => $v{wport} || 443,
 		dbuser       => $v{dbuser},
@@ -701,12 +703,13 @@ if ($opt{noninteractive}) {
 		}
 	# Parenthesize the map: without them its LIST would swallow \%ssl
 	# as a final iteration and the cert spec would never be passed.
-	my %params = buildparams((map { $_ => $opt{$_} } qw(shost laddr lport waddr wport dbuser dbpass dbhost dbsocket dbadmin dbadminpass adminuser adminpass adminemail perl5lib srcdir)), \%ssl);
+	my %params = buildparams((map { $_ => $opt{$_} } qw(shost laddr lport dcport waddr wport dbuser dbpass dbhost dbsocket dbadmin dbadminpass adminuser adminpass adminemail perl5lib srcdir)), \%ssl);
 	print "Luminum Server non-interactive setup\n";
 	my $waddr = $params{waddr} || "0.0.0.0";
 	print "  Install root:  $params{install_root}\n";
 	print "  Server host:   $params{shost}\n";
 	print "  Broker:        $params{laddr}:$params{lport}\n";
+	print "  Direct Connect: port $params{dcport}\n";
 	print "  Web console:   $waddr:$params{wport}\n";
 	print "  Certificate:   " . certdescription(\%ssl) . "\n";
 	print "  Start services:" . ($opt{start} ? " yes\n" : " no\n");
@@ -769,6 +772,7 @@ sub collect_params_text {
 	$v{shost}        = textprompt("Server hostname (certificate name)", $opt{shost});
 	$v{laddr}        = textprompt("Broker listener address", $opt{laddr});
 	$v{lport}        = textprompt("Broker listener port", $opt{lport} || "10465");
+	$v{dcport}       = textprompt("Direct Connect port", $opt{dcport} || "10550");
 	$v{wport}        = textprompt("Web console port", $opt{wport} || "443");
 	$v{dbsocket}     = textprompt("Database socket", $opt{dbsocket} || "/var/run/mysqld/mysqld.sock");
 	# The database admin user is asked (default root); the app DB user and
@@ -1013,6 +1017,7 @@ if ($text == 1) {
 	print "  Install root:  $v{install_root}\n";
 	print "  Server host:   $v{shost}\n";
 	print "  Broker:        $v{laddr}:$v{lport}\n";
+	print "  Direct Connect: port $v{dcport}\n";
 	print "  Web console:   port $v{wport}\n";
 	print "  Certificate:   " . certdescription(\%c) . "\n";
 	print "Proceed with installation? [y/N]: ";
@@ -1237,7 +1242,7 @@ my $showParamDialog = sub {
 	my $dlg = $win->add('paramdialog', 'Window',
 		-centered	=> 1,
 		-width		=> 78,
-		-height		=> 21,
+		-height		=> 22,
 		-bg		=> 'white',
 		-fg		=> 'black',
 		-border		=> 1,
@@ -1253,6 +1258,7 @@ my $showParamDialog = sub {
 		['shost',        "Server Hostname",   $defaults->{shost}        // $opt{shost}],
 		['laddr',        "Listener Address",  $defaults->{laddr}        // $opt{laddr}],
 		['lport',        "Listener Port",     $defaults->{lport}        // ($opt{lport} || "10465")],
+		['dcport',       "Direct Connect Port", $defaults->{dcport}      // ($opt{dcport} || "10550")],
 		['wport',        "Web Console Port",  $defaults->{wport}        // ($opt{wport} || "443")],
 		['dbsocket',     "Database Socket",   $defaults->{dbsocket}     // $opt{dbsocket}],
 		['dbadmin',      "DB Admin User",     $defaults->{dbadmin}      // $opt{dbadmin} // "root"],
@@ -1282,7 +1288,7 @@ my $showParamDialog = sub {
 		}
 	$perr = $dlg->add('p_err', 'Label',
 		-text => "", -fg => 'red', -width => -1, -height => 1,
-		-x => 2, -y => 14,
+		-x => 2, -y => 15,
 		);
 	my $buttons = $dlg->add('p_buttons', 'Buttonbox',
 		-buttons => [ {
@@ -1301,7 +1307,7 @@ my $showParamDialog = sub {
 		-buttonalignment => "right",
 		-x		=> 2,
 		-ipadright	=> 3,
-		-y		=> 17,
+		-y		=> 18,
 		-selected	=> 1,
 		);
 	$pentry{install_root}->focus();
@@ -1945,7 +1951,10 @@ $showCertDialog = sub {
 		-x		=> 2,
 		-ipadright	=> 3,
 		-y		=> 9,
-		-selected	=> 1,
+		# The radio box holds the initial focus; the first Tab moves focus
+		# to this box, which should highlight the primary action (Next),
+		# not Back.
+		-selected	=> 2,
 		);
 	$cradio->focus();
 	};

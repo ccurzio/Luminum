@@ -68,16 +68,23 @@ else {
 		<div id="General" class="configtab" style="width: 75%; margin-left: auto; margin-right: auto; text-align: center;">
 			<table style="border: 0; margin-top: 20px;">
 				<?php
-					$netcheck = array("www.google.com", "");
+					$netcheck = array("nl-ams-as3333-3.anchors.atlas.ripe.net", "de-fra-as203329.anchors.atlas.ripe.net");
 					$ncquery = mysqli_query($db, "select CKEY,CVAL from CONFIG where CKEY in ('PNETCHECK','SNETCHECK')");
 					while ($ncrow = mysqli_fetch_assoc($ncquery)) {
 						if ($ncrow["CKEY"] == "PNETCHECK" && $ncrow["CVAL"] != "") { $netcheck[0] = $ncrow["CVAL"]; }
 						elseif ($ncrow["CKEY"] == "SNETCHECK" && $ncrow["CVAL"] != "") { $netcheck[1] = $ncrow["CVAL"]; }
 						}
-					$testsock = @fsockopen($netcheck[0], 443, $connerr, $connerrno, 3);
-					if (!$testsock && $netcheck[1] != "") { $testsock = @fsockopen($netcheck[1], 443, $connerr, $connerrno, 3); }
+					// The TCP 443 test is commented out for now: the default
+					// check hosts (Ripe Atlas anchors) do not listen on 443.
+					// The test is an ICMP ping of the primary, falling back
+					// to the secondary.
+					// $testsock = @fsockopen($netcheck[0], 443, $connerr, $connerrno, 3);
+					// if (!$testsock && $netcheck[1] != "") { $testsock = @fsockopen($netcheck[1], 443, $connerr, $connerrno, 3); }
+					// $connected = false;
+					// if ($testsock) { $connected = true; fclose($testsock); }
 					$connected = false;
-					if ($testsock) { $connected = true; fclose($testsock); }
+					if (shell_exec("/usr/bin/ping -c1 $netcheck[0] -W3 | /usr/bin/grep ttl") != "") { $connected = true; }
+					if (!$connected && $netcheck[1] != "" && shell_exec("/usr/bin/ping -c1 $netcheck[1] -W3 | /usr/bin/grep ttl") != "") { $connected = true; }
 					print "\t\t\t<tr style=\"pointer-events: none; user-select: none;\"><td style=\"color: #444; background-color: transparent; border: 0; font-weight: normal; font-size: 10px;\"><img src=\"/icons/server.png\" style=\"width: 125px; height: 125px;\"><br>$hostname<br>" . $netifaces[0] . "</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: normal;\">";
 					if (shell_exec("/usr/bin/ping -c1 $gateway -W1 | /usr/bin/grep ttl") != "") {
 						print "<img src=\"/icons/greenlink.png\"></td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: normal; font-size: 10px;\"><img src=\"/icons/firewall.png\" style=\"width: 125px; height: 125px;\">";

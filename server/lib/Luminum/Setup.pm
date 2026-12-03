@@ -55,6 +55,7 @@ our $VERSION = "0.0.1";
 #   srcdir        source tree to sync from (default: the repo server/ dir
 #                 that contains this module)
 #   waddr/wport   web console address/port (default 0.0.0.0/443)
+#   dcport        client Direct Connect port (default 10550)
 #   dbuser        database user (default luminum)
 #   dbpass        database password (default: generated)
 #   dbhost        database host (default: socket connection)
@@ -129,11 +130,18 @@ sub run {
 	# the generated mosquitto.conf.
 	my $maddr = $laddr;
 	my $mport = 8883;
+	# Client Direct Connect port (server->client; file browser, remote
+	# console). No service binds it yet; the row exists so the port is
+	# fixed in SYSTEM.CONFIG before the Direct Connect feature lands.
+	my $dcport = $o{dcport} || 10550;
 
 	unless (defined $shost && $shost ne "") { return $fail->("shost is required"); }
 	unless (defined $laddr && $laddr ne "") { return $fail->("laddr is required"); }
 	unless ($lport =~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/) {
 		return $fail->("invalid lport: $lport");
+		}
+	unless ($dcport =~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/) {
+		return $fail->("invalid dcport: $dcport");
 		}
 	unless ($wport =~ /^[0-9]+$/ && $wport > 0 && $wport < 65536) {
 		return $fail->("invalid wport: $wport");
@@ -523,6 +531,7 @@ EOF
 		LPORT       => "$lport",
 		MADDR       => $laddr,
 		MPORT       => "$mport",
+		DCPORT      => "$dcport",
 		SSLCERT     => $cert,
 		SSLPRVKEY   => $key,
 		SSLPUBKEY   => $pub,
@@ -549,7 +558,8 @@ EOF
 	# endpoints, 2FA = Optional, MINPASS = 8, COMPLEXPASS = Disabled,
 	# UTIMEOUT = 15M, UTIMEOUTWARN = Enabled, SENREVS = 5, PKGREVS = 5,
 	# INVESTIGATE = Enabled, REPOHTTP = Enabled, REPONFS = Disabled,
-	# REPOSMB = Disabled, P2PENABLED = Enabled), but a
+	# REPOSMB = Disabled, P2PENABLED = Enabled, PNETCHECK/SNETCHECK = the
+	# Ripe Atlas anchor hosts the console's connectivity test pings), but a
 	# value later changed in the console survives re-runs. SENREVS and
 	# PKGREVS are revision counts; any value > 0 is "Enabled" in the
 	# console, 0 is "Disabled". The REPO* keys are the file repository
@@ -577,6 +587,10 @@ EOF
 		REPONFS         => "Disabled",
 		REPOSMB         => "Disabled",
 		P2PENABLED      => "Enabled",
+		# The console's Network Configuration connectivity test pings the
+		# primary, then the secondary, of these Ripe Atlas anchors.
+		PNETCHECK       => "nl-ams-as3333-3.anchors.atlas.ripe.net",
+		SNETCHECK       => "de-fra-as203329.anchors.atlas.ripe.net",
 		);
 	unless (seed_config($dbh, \%rows, \%defaults)) {
 		return $fail->("SYSTEM.CONFIG seeding failed");

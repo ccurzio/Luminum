@@ -117,9 +117,9 @@ In order to be accountable to the community - but more importantly to myself - I
 |&#10003;|**Completed**  |SSLPUBKEY      |                 |Path to the public key associated with SSLCERT                                          |
 |&#10003;|**Completed**  |SHOST          |                 |The server's fully-qualified domain name                                                |
 |&#10003;|**Completed**  |INSTALLDATE    |                 |Date and time Luminum Server was installed                                              |
+| --     |Not Started    |SROLE          |                 |Role of the server installation (PRIMARY, SECONDARY, or PAGE)                           |
 | --     |Not Started    |PRIMARY        |                 |Config definition for the primary Luminum server                                        |
 | --     |Not Started    |SECONDARY      |None             |Config definition for the secondary Luminum server                                      |
-| --     |Not Started    |TERTIARY       |None             |Config definition for the tertiary Luminum server                                       |
 |&#9654; |*In Progress*  |PNETCHECK      |ams-as3333-3     |Config definition for the primary host for internet connectivity checking               |
 |&#9654; |*In Progress*  |SNETCHECK      |fra-as203329     |Config definition for the secondary host for internet connectivity checking             |
 |&#10003;|**Completed**  |ENLUMYS        |                 |A comma-separated list of currently enabled Lumys                                       |
@@ -156,7 +156,7 @@ In order to be accountable to the community - but more importantly to myself - I
 | --     |Not Started    |MPORT          |8883                       |Port number for the MQTT Control Channel                                         |
 | --     |Not Started    |IPORT          |10704                      |Port number for the Client Data Channel                                          |
 | --     |Not Started    |PPORT          |10464                      |Port number for the P2P Data Channel                                             |
-| --     |Not Started    |DCPORT         |10550                      |Port number for Client Direct Connect                                            |
+|&#10003;|**Completed**  |DCPORT         |10550                      |Port number for Client Direct Connect                                            |
 |&#10003;|**Completed**  |WADDR          |                           |The IP address to be used by the HTTPS Web Console                               |
 |&#10003;|**Completed**  |WPORT          |443                        |Port number for access to the HTTPS Web Console                                  |
 

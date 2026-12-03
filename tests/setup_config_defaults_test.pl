@@ -4,7 +4,8 @@
 # default-only SYSTEM.CONFIG rows (ENDPOINTCOMM, MISSINGAFTER,
 # CMDTIMEOUT, DEPLTIMEOUT, CHECKININT, TARGETCONF, TCONFTHRESHOLD, 2FA,
 # MINPASS, COMPLEXPASS, UTIMEOUT, UTIMEOUTWARN, SENREVS, PKGREVS,
-# INVESTIGATE, P2PENABLED) and the schema's default row (PASSKEYS):
+# INVESTIGATE, P2PENABLED, PNETCHECK, SNETCHECK) and the schema's
+# default row (PASSKEYS):
 #   1. fresh install: ENDPOINTCOMM is seeded to "mqtt", MISSINGAFTER to
 #      "90" (days), CMDTIMEOUT to "120" (s), DEPLTIMEOUT to "3600" (s),
 #      CHECKININT to "5" (min), TARGETCONF to "Enabled", TCONFTHRESHOLD
@@ -12,6 +13,8 @@
 #      COMPLEXPASS to "Disabled", UTIMEOUT to "15M" (minutes),
 #      UTIMEOUTWARN to "Enabled", SENREVS to "5", PKGREVS to "5",
 #      INVESTIGATE to "Enabled", P2PENABLED to "Enabled",
+#      PNETCHECK to "nl-ams-as3333-3.anchors.atlas.ripe.net",
+#      SNETCHECK to "de-fra-as203329.anchors.atlas.ripe.net",
 #      PASSKEYS to "Disabled" (schema.sql)
 #   2. values later changed "in the console" (simulated with direct
 #      UPDATEs) survive a re-run of the installer - the defaults must
@@ -186,6 +189,12 @@ $val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'INVESTIGATE'");
 check("fresh install: INVESTIGATE seeded to 'Enabled'", $val eq "Enabled", "val=[$val]");
 $val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'P2PENABLED'");
 check("fresh install: P2PENABLED seeded to 'Enabled'", $val eq "Enabled", "val=[$val]");
+$val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'PNETCHECK'");
+check("fresh install: PNETCHECK seeded to the Ripe Atlas primary anchor",
+    $val eq "nl-ams-as3333-3.anchors.atlas.ripe.net", "val=[$val]");
+$val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'SNETCHECK'");
+check("fresh install: SNETCHECK seeded to the Ripe Atlas secondary anchor",
+    $val eq "de-fra-as203329.anchors.atlas.ripe.net", "val=[$val]");
 $val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'PASSKEYS'");
 check("fresh install: PASSKEYS seeded to 'Disabled' (schema.sql)", $val eq "Disabled", "val=[$val]");
 
@@ -207,6 +216,8 @@ my %changed = (
 	PKGREVS        => "0",
 	INVESTIGATE    => "Disabled",
 	P2PENABLED     => "Disabled",
+	PNETCHECK      => "example.com",
+	SNETCHECK      => "example.org",
 	# PASSKEYS is seeded by schema.sql (not the installer's defaults);
 	# the schema's NOT EXISTS guard must preserve a console change too.
 	PASSKEYS       => "Enabled",

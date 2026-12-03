@@ -84,8 +84,8 @@ my %SPEC = (
 	REPONFS        => { type => 'enum',     values => ['Enabled','Disabled'],              def => 'Disabled', desc => 'File repository: NFS staging drop vector' },
 	REPOSMB        => { type => 'enum',     values => ['Enabled','Disabled'],              def => 'Disabled', desc => 'File repository: SMB staging drop vector' },
 	P2PENABLED     => { type => 'enum',     values => ['Enabled','Disabled'],              def => 'Enabled',  desc => 'P2P file distribution (Disabled: server grants only)' },
-	PNETCHECK      => { type => 'host',                                                   def => '',       desc => 'Primary internet connectivity check host' },
-	SNETCHECK      => { type => 'host',                                                   def => '',       desc => 'Secondary internet connectivity check host' },
+	PNETCHECK      => { type => 'host', def => 'nl-ams-as3333-3.anchors.atlas.ripe.net',  desc => 'Primary internet connectivity check host' },
+	SNETCHECK      => { type => 'host', def => 'de-fra-as203329.anchors.atlas.ripe.net',  desc => 'Secondary internet connectivity check host' },
 );
 
 # --- usage -------------------------------------------------------------------
@@ -279,8 +279,8 @@ sub cmd_list {
 	$dbh->disconnect();
 
 	my @order = @keys ? @keys : @ORDER;
-	printf "%-16s  %-12s  %-26s  %-9s  %s\n", "KEY", "CURRENT", "VALID", "DEFAULT", "DESCRIPTION";
-	printf "%s\n", "-" x 92;
+	printf "%-16s  %-12s  %-26s  %-39s  %s\n", "KEY", "CURRENT", "VALID", "DEFAULT", "DESCRIPTION";
+	printf "%s\n", "-" x 102;
 	for my $k (@order) {
 		my $spec = $SPEC{$k};
 		unless ($spec) { warn "WARNING: unknown setting '$k'\n"; next; }
@@ -290,7 +290,7 @@ sub cmd_list {
 			$spec->{type} eq 'duration' ? "N(" . join("", @{ $spec->{units} }) . ")" :
 			'host / empty';
 		my $cur = defined $cur{$k} ? $cur{$k} : '(not set)';
-		printf "%-16s  %-12s  %-26s  %-9s  %s\n", $k, $cur, $valid, $spec->{def}, $spec->{desc};
+		printf "%-16s  %-12s  %-26s  %-39s  %s\n", $k, $cur, $valid, $spec->{def}, $spec->{desc};
 	}
 	exit 0;
 }
