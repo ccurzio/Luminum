@@ -1543,32 +1543,93 @@ check "console: action history renders the status as a row-height icon (clock/pl
         && grep -qF "'stop.png'" "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF 'ahSizeStatusIcons' "$RUN/actionhistory.html" 2>/dev/null; echo $?)
 
-# The Action Info details page (the "Get Info" target): without an action id
-# it renders the back link, and with a well-formed one it renders the
-# endpoint table shell (the data is polled client-side, so an unknown id
-# still renders). The row checkbox handler must re-render the table
-# (aiApply) on every change: the selection highlight is painted by the
-# render, so without the immediate apply it only appears on the next poll
-# (a second away while the action runs, five once it is complete).
+# The Action Information details page (the "Get Info" target): without an
+# action id it renders the back link, and with a well-formed one it renders
+# the section shell (the data is polled client-side, so an unknown id still
+# renders). The row checkbox handler must re-render the table (apply) on
+# every change: the selection highlight is painted by the render, so
+# without the immediate apply it only appears on the next poll (a second
+# away while the action runs).
 code=$(curl -k -s -o "$RUN/actioninfo-empty.html" -w '%{http_code}' -b "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/index.php?view=actioninfo")
 check "console: action info without an action renders the back link (200)" \
     $([ "$code" = "200" ] \
         && grep -qF 'No action was specified' "$RUN/actioninfo-empty.html" 2>/dev/null; echo $?) "got: $code"
 AIACTION=$(python3 -c 'import uuid;print(uuid.uuid4())')
+AIACTION2=$(python3 -c 'import uuid;print(uuid.uuid4())')
 code=$(curl -k -s -o "$RUN/actioninfo.html" -w '%{http_code}' -b "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/index.php?view=actioninfo&action=$AIACTION")
 check "console: action info page renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: action info header is Action Information" \
+    $(grep -qF '<h1>Action Information</h1>' "$RUN/actioninfo.html" 2>/dev/null; echo $?)
+python3 - "$RUN/actioninfo.html" <<'EOF'
+import re, sys
+html = open(sys.argv[1]).read()
+# The details list, in order: Action Name above Action ID, Description just
+# below Action Name, Package (renamed from Package Name) just below Status,
+# and End Time below Start Time.
+labels = re.findall(r'width: 130px; text-align: right; font-weight: bold; font-size: 14px;">([^<]+)</span>', html)
+assert labels == ['Action Name:', 'Action ID:', 'Status:', 'Package:', 'Issuer:',
+                  'Interval:', 'Distribute Over:', 'Start Time:', 'End Time:', 'Description:'], labels
+EOF
+check "console: action info details list is Name, ID, Status, Package, Issuer, Interval, Distribute Over, Start, End, Description" $?
+check "console: action info package row carries the openlink to the package Get Info page" \
+    $(grep -qF 'id="aipkglink-0"' "$RUN/actioninfo.html" 2>/dev/null \
+        && grep -qF 'icons/openlink.png' "$RUN/actioninfo.html" 2>/dev/null \
+        && grep -qF 'view=packages&action=info&id=' "$RUN/actioninfo.html" 2>/dev/null; echo $?)
 python3 - "$RUN/actioninfo.html" <<'EOF'
 import sys
 html = open(sys.argv[1]).read()
-i = html.find("aiTableBody.addEventListener('change'")
+# The Pause/Stop stub row sits above the content box, Pause first.
+i1 = html.find('>Pause Action</button>')
+i2 = html.find('>Stop Action</button>')
+i3 = html.find('class="module-content"')
+assert 0 <= i1 < i2 < i3, (i1, i2, i3)
+assert 'disabled="disabled"' in html[i1 - 200:i1], "pause button is not a disabled stub"
+assert 'disabled="disabled"' in html[i2 - 200:i2], "stop button is not a disabled stub"
+EOF
+check "console: action info carries the disabled Pause/Stop stub row above the content box" $?
+check "console: action info table columns are equal width and left-justified" \
+    $(grep -qF "{ key: 'hostname', label: 'Computer Name' }" "$RUN/actioninfo.html" 2>/dev/null \
+        && grep -qF "{ key: 'status', label: 'Action Status'," "$RUN/actioninfo.html" 2>/dev/null \
+        && ! grep -qF "align: 'center'" "$RUN/actioninfo.html" 2>/dev/null; echo $?)
+check "console: action info stops the auto-refresh for a finished action" \
+    $(grep -qF "action.actionstatus === 'Closed' && poller" "$RUN/actioninfo.html" 2>/dev/null \
+        && grep -qF 'poller.stop()' "$RUN/actioninfo.html" 2>/dev/null; echo $?)
+python3 - "$RUN/actioninfo.html" <<'EOF'
+import sys
+html = open(sys.argv[1]).read()
+i = html.find("tableBody.addEventListener('change'")
 assert i != -1, "row change handler not found"
 handler = html[i:html.find('});', i)]
-assert 'aiState.selected[e.target.dataset.id] = e.target.checked' in handler, handler
-assert 'aiApply()' in handler, "row change handler does not re-render (highlight waits for the next poll)"
+assert 'state.selected[e.target.dataset.id] = e.target.checked' in handler, handler
+assert 'apply()' in handler, "row change handler does not re-render (highlight waits for the next poll)"
 EOF
 check "console: action info re-renders the table on a row selection change" $?
+# Multiple selected actions stack one section per action (one content box,
+# button row, and endpoint table each), in the requested order. The ids
+# travel as one comma-separated action= parameter (PHP collapses repeated
+# keys, so a list cannot ride on repeated parameters).
+code=$(curl -k -s -o "$RUN/actioninfo-multi.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=actioninfo&action=$AIACTION,$AIACTION2")
+check "console: action info page with two actions renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+python3 - "$RUN/actioninfo-multi.html" "$AIACTION" "$AIACTION2" <<'EOF'
+import sys
+html = open(sys.argv[1]).read()
+a1, a2 = sys.argv[2], sys.argv[3]
+assert html.count('class="module-content"') == 2, "expected two content boxes"
+for i in (0, 1):
+    for prefix in ('aitable-', 'aipause-', 'aistop-', 'getlogs-', 'aifilter-', 'aipkglink-'):
+        assert ('id="%s%d"' % (prefix, i)) in html, (prefix, i)
+m = html.find('var AI_ACTIONS = [')
+assert m != -1, "AI_ACTIONS not found"
+arr = html[m:html.find('];', m)]
+assert a1 in arr and a2 in arr and arr.index(a1) < arr.index(a2), arr
+EOF
+check "console: action info stacks one section per selected action" $?
+check "console: action history Get Info supports multiple selected actions" \
+    $(grep -qF 'aids.push(a.action)' "$RUN/actionhistory.html" 2>/dev/null \
+        && grep -qF "encodeURIComponent(aids.join(','))" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
 
 # The Deploy Action page (the Endpoint Status page's deploy overlay, now a
 # full page): the selected endpoints ride one comma-separated targets=

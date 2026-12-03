@@ -13,9 +13,12 @@
 // renders the action's status as an icon (clock = Pending, play = Running,
 // pause = Paused, stop = Stopped - the failed and expired terminal states)
 // sized to the row's height; a completed action (DONE) shows an em dash in
-// the table's data text color instead. The "Get Info" button (enabled for
-// exactly one selected action) opens the Action Info details page
-// (admin/actioninfo.php) on the action's per-endpoint transfer progress.
+// the table's data text color instead. The "Get Info"
+// button (enabled for
+// one or more selected actions) opens the Action Information page
+// (admin/actioninfo.php) with the selected action ids as one
+// comma-separated action= parameter - the page stacks one details section
+// per action.
 // The PHP here is only the page shell; all data flows through the API.
 //
 $starttime = microtime(true);
@@ -152,24 +155,26 @@ function ahApply() {
 	ahUpdateButtons();
 }
 
-// The page buttons track the selection: "Get Info" opens the Action Info
-// details page for the one selected action (its action id).
+// The page buttons track the selection: "Get Info" opens the Action
+// Information page for the selected actions (one stacked section per
+// action, in table order).
 function ahUpdateButtons() {
-	var aid = '';
+	var aids = [];
 	if (ahData) {
-		var sel = 0;
 		ahData.actions.forEach(function (a) {
-			if (ahState.selected[a.command]) { sel++; aid = a.action; }
+			if (ahState.selected[a.command]) { aids.push(a.action); }
 		});
-		if (sel !== 1) { aid = ''; }
 	}
 	var btn = document.getElementById('getinfo');
-	btn.disabled = aid === '';
-	btn.dataset.aid = aid;
+	btn.disabled = aids.length === 0;
+	btn.dataset.aids = aids.join(',');
 }
 document.getElementById('getinfo').addEventListener('click', function () {
-	if (this.dataset.aid) {
-		window.location.href = '/index.php?view=actioninfo&action=' + encodeURIComponent(this.dataset.aid);
+	var aids = (this.dataset.aids || '').split(',');
+	if (aids.length > 0) {
+		// One comma-separated action= parameter: PHP collapses repeated
+		// keys, so the list travels in a single value.
+		window.location.href = '/index.php?view=actioninfo&action=' + encodeURIComponent(aids.join(','));
 	}
 });
 
