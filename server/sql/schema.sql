@@ -312,12 +312,19 @@ CREATE TABLE IF NOT EXISTS `SENSORS` (
 -- Table structure for table `SETS`
 --
 
+-- The create/edit form's restriction fields: MINROLE is the lowest
+-- account role (1 = Administrators, 2 = Power Users, 3 = Standard Users)
+-- allowed to access the set and its content (1 = unrestricted), and
+-- GROUPID is the AUTH.GROUPS row the set is restricted to (NULL = no
+-- group restriction).
 CREATE TABLE IF NOT EXISTS `SETS` (
   `ID` int(20) NOT NULL AUTO_INCREMENT,
   `NAME` tinytext NOT NULL,
   `DESCRIPTION` tinytext NOT NULL,
   `REQUIRED` tinyint(1) NOT NULL,
   `LOCKED` tinyint(1) NOT NULL DEFAULT 0,
+  `MINROLE` tinyint(1) NOT NULL DEFAULT 1,
+  `GROUPID` int(20) DEFAULT NULL,
   `OWNER` int(20) DEFAULT NULL,
   `CREATED` datetime DEFAULT NULL,
   `MODIFIED` datetime DEFAULT NULL,

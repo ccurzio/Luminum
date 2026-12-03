@@ -312,8 +312,8 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Content Set Records         |Create structure for recording content sets in the database                             |
-| --     |Not Started    |Content Set Management      |Routines for adding/modifying/deleting content sets                                     |
-| --     |Not Started    |Category Management         |Routines to manage categories for content sets                                          |
+|&#10003;|**Completed**  |Content Set Management      |Routines for adding/modifying/deleting content sets                                     |
+|&#10003;|**Completed**  |Category Management         |Routines to manage categories for content sets                                          |
 </li>
 
 <li>
@@ -478,8 +478,8 @@ TBD
 |        |Status         |Task                        |Description                                                                             |
 |--------|---------------|----------------------------|----------------------------------------------------------------------------------------|
 |&#10003;|**Completed**  |Content Sets                |Presents a table displaying information about system content sets                       |
-|&#9654; |*In Progress*  |Create Content Set          |User interface to create content sets                                                   |
-| --     |Not Started    |Edit Content Set            |User interface to edit an existing content set                                          |
+|&#10003;|**Completed**  |Create Content Set          |User interface to create content sets                                                   |
+|&#10003;|**Completed**  |Edit Content Set            |User interface to edit an existing content set                                          |
 </li>
 
 <li>

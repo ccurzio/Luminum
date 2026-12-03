@@ -1305,6 +1305,179 @@ check "console: content sets Sensors column counts the set's sensors via CSET" \
     $(grep -qF "\"${CSET_ID}E\" style=\"background-color: #494a69; font-weight: normal;\">$csensors</td>" "$RUN/csets.html" 2>/dev/null; echo $?) \
     "expected: $csensors"
 
+# --- content set create form (admin/csets.php POST handler) ------------------
+# The create form posts directly to /admin/csets.php. Its category list is
+# JS state (the cscats select is not a form field): the form's JS copies it
+# into repeated cat[] hidden inputs on submit - an existing category posts
+# its CATEGORIES row id, a newly added one posts "n:<name>".
+# A user group for the group-restriction select (the console's User Groups
+# page is not wired yet, so the test seeds the row directly) - inserted
+# before the form is fetched so the select offers it.
+dbq "insert into AUTH.GROUPS (NAME,AUTHOR,CREATED) values ('Deploy Test Group','$AUTHOR_ID',now());"
+CSGROUP_ID=$(dbq "select ID from AUTH.GROUPS where NAME='Deploy Test Group';")
+code=$(curl -k -s -o "$RUN/cset-new.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=csets&action=new")
+check "console: content set create form renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: the content set form carries the CSRF token field" \
+    $(grep -q "name=\"csrf\" value=\"$CSRF\"" "$RUN/cset-new.html" 2>/dev/null; echo $?)
+check "console: the content set form's cancel overlay asks to confirm with Go Back and Confirm" \
+    $(grep -q "message: 'You have made changes to this content set that have not been saved. Are you sure you want to cancel?'" "$RUN/cset-new.html" 2>/dev/null \
+        && grep -q "label: 'Go Back'" "$RUN/cset-new.html" 2>/dev/null \
+        && grep -q "label: 'Confirm'" "$RUN/cset-new.html" 2>/dev/null; echo $?)
+# A <button> inside the form defaults to type="submit": without
+# type="button" every Add / Remove click also submits the form.
+check "console: the category buttons carry type=button (no accidental submit)" \
+    $(grep -qF 'type="button" id="addcat"' "$RUN/cset-new.html" 2>/dev/null \
+        && grep -qF 'type="button" id="rmselcat"' "$RUN/cset-new.html" 2>/dev/null \
+        && grep -qF 'type="button" id="rmallcat"' "$RUN/cset-new.html" 2>/dev/null; echo $?)
+check "console: the category list posts as repeated hidden inputs" \
+    $(grep -qF "inp.name = 'cat[]'" "$RUN/cset-new.html" 2>/dev/null; echo $?)
+check "console: the group restriction select lists the user groups" \
+    $(grep -qF "value=\"$CSGROUP_ID\">Deploy Test Group</option>" "$RUN/cset-new.html" 2>/dev/null; echo $?)
+
+# A valid create with both restrictions and two categories.
+code=$(curl -k -s -D "$RUN/cset-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csname=Deploy Test Set" \
+    --data-urlencode "csdesc=End-to-end content set created by the deploy test" \
+    --data-urlencode "roleres=on" \
+    --data-urlencode "minlevel=2" \
+    --data-urlencode "groupres=on" \
+    --data-urlencode "groupsel=$CSGROUP_ID" \
+    --data-urlencode "cat[]=n:Alpha" \
+    --data-urlencode "cat[]=n:Beta" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: valid content set create POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "console: create POST redirected to the plain list" \
+    $(grep -qi "Location:.*view=csets" "$RUN/cset-post.hdr" 2>/dev/null \
+        && ! grep -qi "action=" "$RUN/cset-post.hdr" 2>/dev/null; echo $?)
+CSET2_ID=$(dbq "select ID from CONTENT.SETS where NAME='Deploy Test Set';")
+check "content set row stored with the posted fields" \
+    $([ "$(dbq "select if(DESCRIPTION='End-to-end content set created by the deploy test' and MINROLE=2 and GROUPID='$CSGROUP_ID' and REQUIRED=0 and LOCKED=0 and OWNER='$AUTHOR_ID' and CREATED is not null,'yes','no') from CONTENT.SETS where ID='$CSET2_ID';")" = "yes" ]; echo $?)
+check "the posted categories are stored as CATEGORIES rows" \
+    $([ "$(dbq "select group_concat(NAME order by NAME separator ',') from CONTENT.CATEGORIES where CSID='$CSET2_ID';")" = "Alpha,Beta" ]; echo $?)
+
+# A duplicate name is rejected (case-insensitive collation) and adds no row.
+code=$(curl -k -s -D "$RUN/cset-dup.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csname=deploy test set" \
+    --data-urlencode "csdesc=Duplicate attempt" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: duplicate content set name redirects to the form with err=dupname" \
+    $(grep -qi "Location:.*action=new&err=dupname" "$RUN/cset-dup.hdr" 2>/dev/null; echo $?)
+# The collation is case-insensitive, so the lowercase probe matches the
+# original row: exactly one row may carry the name.
+check "console: the duplicate create added no row" \
+    $([ "$(dbq "select count(*) from CONTENT.SETS where NAME='deploy test set';")" = "1" ]; echo $?)
+# An invalid name is rejected before any DB check.
+code=$(curl -k -s -D "$RUN/cset-bad.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csname=-bad name" \
+    --data-urlencode "csdesc=Invalid name attempt" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: invalid content set name redirects to the form with err=name" \
+    $(grep -qi "Location:.*action=new&err=name" "$RUN/cset-bad.hdr" 2>/dev/null; echo $?)
+# A POST without the CSRF token is a forged cross-site submission.
+code=$(curl -k -s -D "$RUN/cset-notoken.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csname=Deploy CSRF Set" \
+    --data-urlencode "csdesc=No token" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: content set POST without a CSRF token redirects with err=csrf" \
+    $(grep -qi "Location:.*action=new&err=csrf" "$RUN/cset-notoken.hdr" 2>/dev/null; echo $?)
+
+# --- content set edit form (admin/csets.php action=edit) ---------------------
+# The Edit Selected button opens the create form pre-filled with the selected
+# set's stored values (the "Deploy Test Set" created above). A valid edit
+# updates the row, stamps MODIFIED/EDITOR, and replaces the categories -
+# the kept categories post their row ids, so the ids (and any PACKAGES/
+# SENSORS rows referencing them) survive the save.
+code=$(curl -k -s -o "$RUN/cset-edit.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=csets&action=edit&id=$CSET2_ID")
+check "console: content set edit form renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: edit form title is Edit Content Set" \
+    $(grep -qF '<h1>Edit Content Set</h1>' "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+check "console: edit form carries the hidden csetid" \
+    $(grep -qF "name=\"csetid\" value=\"$CSET2_ID\"" "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-fills the name" \
+    $(grep -qF 'name="csname" style="width: 400px;" maxlength="128" value="Deploy Test Set"' "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-fills the description" \
+    $(grep -qF 'name="csdesc" style="width: 400px;" maxlength="128" value="End-to-end content set created by the deploy test"' "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-checks the role restriction at the stored level" \
+    $(grep -qF 'id="roleres" type="checkbox" onclick="rrestrictToggle();" checked="checked"' "$RUN/cset-edit.html" 2>/dev/null \
+        && grep -qF '<option value="2" selected="selected">Power Users</option>' "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+check "console: edit form pre-checks the group restriction at the stored group" \
+    $(grep -qF 'id="groupres" type="checkbox" onclick="grestrictToggle();" checked="checked"' "$RUN/cset-edit.html" 2>/dev/null \
+        && grep -qF "value=\"$CSGROUP_ID\" selected=\"selected\">Deploy Test Group</option>" "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+ALPHA_ID=$(dbq "select ID from CONTENT.CATEGORIES where CSID='$CSET2_ID' and NAME='Alpha';")
+BETA_ID=$(dbq "select ID from CONTENT.CATEGORIES where CSID='$CSET2_ID' and NAME='Beta';")
+check "console: edit form pre-fills the category options with their row ids" \
+    $(grep -qF "<option value=\"$ALPHA_ID\">Alpha</option>" "$RUN/cset-edit.html" 2>/dev/null \
+        && grep -qF "<option value=\"$BETA_ID\">Beta</option>" "$RUN/cset-edit.html" 2>/dev/null; echo $?)
+
+# A valid edit: new description, the role level raised, Alpha kept by id,
+# Beta removed, Gamma added.
+code=$(curl -k -s -D "$RUN/cset-edit-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csetid=$CSET2_ID" \
+    --data-urlencode "csname=Deploy Test Set" \
+    --data-urlencode "csdesc=Edited by the deploy test" \
+    --data-urlencode "roleres=on" \
+    --data-urlencode "minlevel=3" \
+    --data-urlencode "groupres=on" \
+    --data-urlencode "groupsel=$CSGROUP_ID" \
+    --data-urlencode "cat[]=$ALPHA_ID" \
+    --data-urlencode "cat[]=n:Gamma" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: valid content set edit POST redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "console: edit POST redirected to the plain list" \
+    $(grep -qi "Location:.*view=csets" "$RUN/cset-edit-post.hdr" 2>/dev/null \
+        && ! grep -qi "action=edit" "$RUN/cset-edit-post.hdr" 2>/dev/null; echo $?)
+check "content set row updated with the posted fields" \
+    $([ "$(dbq "select if(DESCRIPTION='Edited by the deploy test' and MINROLE=3 and MODIFIED is not null and EDITOR='$AUTHOR_ID','yes','no') from CONTENT.SETS where ID='$CSET2_ID';")" = "yes" ]; echo $?)
+check "edit did not add a second row" \
+    $([ "$(dbq "select count(*) from CONTENT.SETS where NAME='Deploy Test Set';")" = "1" ]; echo $?)
+check "the kept category kept its row id; the removed one is gone; the new one was inserted" \
+    $([ "$(dbq "select group_concat(NAME order by NAME separator ',') from CONTENT.CATEGORIES where CSID='$CSET2_ID';")" = "Alpha,Gamma" ] \
+        && [ "$(dbq "select count(*) from CONTENT.CATEGORIES where ID='$ALPHA_ID' and CSID='$CSET2_ID';")" = "1" ] \
+        && [ "$(dbq "select count(*) from CONTENT.CATEGORIES where ID='$BETA_ID';")" = "0" ]; echo $?)
+
+# A locked set cannot be modified: the POST is refused and the edit form
+# renders the locked notice in place.
+dbq "update CONTENT.SETS set LOCKED=1 where ID='$CSET2_ID';"
+code=$(curl -k -s -D "$RUN/cset-locked.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csetid=$CSET2_ID" \
+    --data-urlencode "csname=Deploy Test Set" \
+    --data-urlencode "csdesc=Locked edit attempt" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: edit POST for a locked set redirects with err=locked" \
+    $(grep -qi "Location:.*action=edit&id=$CSET2_ID&err=locked" "$RUN/cset-locked.hdr" 2>/dev/null; echo $?)
+check "console: the locked edit refused the change" \
+    $([ "$(dbq "select if(DESCRIPTION='Edited by the deploy test' and MODIFIED is not null,'yes','no') from CONTENT.SETS where ID='$CSET2_ID';")" = "yes" ]; echo $?)
+code=$(curl -k -s -o "$RUN/cset-locked.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=csets&action=edit&id=$CSET2_ID")
+check "console: the edit form of a locked set renders the locked notice" \
+    $([ "$code" = "200" ] \
+        && grep -qF '<h1 style="color: red">Content Set Locked</h1>' "$RUN/cset-locked.html" 2>/dev/null; echo $?) "got: $code"
+dbq "update CONTENT.SETS set LOCKED=0 where ID='$CSET2_ID';"
+# A missing/unknown id renders the not-found notice in place.
+code=$(curl -k -s -o "$RUN/cset-ghost.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=csets&action=edit&id=999999")
+check "console: content set edit with an unknown id renders not found" \
+    $([ "$code" = "200" ] \
+        && grep -qF '<h1 style="color: red">Content Set Not Found</h1>' "$RUN/cset-ghost.html" 2>/dev/null; echo $?) "got: $code"
+
+# The list's Edit Selected button: opens the edit form for the selected set
+# (rowHighlight() only enables it for a single selection), and the created
+# set appears in the list.
+code=$(curl -k -s -o "$RUN/csets.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=csets")
+check "console: the created content set appears in the list" \
+    $(grep -qF "Deploy Test Set" "$RUN/csets.html" 2>/dev/null; echo $?)
+check "console: content sets Edit Selected opens the edit form for the selected set" \
+    $(grep -qF "csModifyBtn.addEventListener('click'" "$RUN/csets.html" 2>/dev/null \
+        && grep -qF "view=csets&action=edit&id=" "$RUN/csets.html" 2>/dev/null; echo $?)
+
 # The Scheduled Actions table is still a row-less stub, but its header carries
 # the same displayed-of-total + selection structure so no markup change is
 # needed when the rows land.

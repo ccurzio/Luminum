@@ -344,6 +344,9 @@ sub run {
 	unless (migrate_sensors($dbh, $log)) {
 		return $fail->("CONTENT.SENSORS migration failed");
 		}
+	unless (migrate_sets($dbh, $log)) {
+		return $fail->("CONTENT.SETS migration failed");
+		}
 	unless (setup_dbuser($dbh, $dbuser, $dbpass)) {
 		return $fail->("database user setup failed");
 		}
@@ -1422,6 +1425,31 @@ sub migrate_sensors {
 		my $rc = eval { $dbh->do("alter table CONTENT.$table add OUTCOLS tinytext DEFAULT NULL after DELIMITER"); 1 };
 		unless ($rc) { $log->("  CONTENT.$table migration failed for OUTCOLS: $@"); return 0; }
 		$log->("  CONTENT.$table: added missing column OUTCOLS");
+	}
+	return 1;
+}
+
+# The console's content set form (admin/csets.php) stores the set's
+# access restrictions: MINROLE is the lowest account role (1 =
+# Administrators, 2 = Power Users, 3 = Standard Users) allowed to access
+# the set and its content (1 = unrestricted), and GROUPID is the
+# AUTH.GROUPS row the set is restricted to (NULL = no group restriction).
+# Add the columns on existing installs; pre-existing sets keep the
+# defaults - their restrictions were never collected.
+#
+sub migrate_sets {
+	my ($dbh, $log) = @_;
+	my %defs = (
+		MINROLE => "MINROLE tinyint(1) NOT NULL DEFAULT 1 after LOCKED",
+		GROUPID => "GROUPID int(20) DEFAULT NULL after MINROLE",
+		);
+	my %have = map { $_->[0] => 1 }
+		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CONTENT' and TABLE_NAME = 'SETS'}) || [] };
+	for my $col (qw(MINROLE GROUPID)) {
+		next if $have{$col};
+		my $rc = eval { $dbh->do("alter table CONTENT.SETS add " . $defs{$col}); 1 };
+		unless ($rc) { $log->("  CONTENT.SETS migration failed for $col: $@"); return 0; }
+		$log->("  CONTENT.SETS: added missing column $col");
 	}
 	return 1;
 }

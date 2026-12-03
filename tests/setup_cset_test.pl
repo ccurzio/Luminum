@@ -164,6 +164,12 @@ check("fresh install: owned by the console administrator",
     defined $owner && defined $adminid && $owner eq $adminid,
     "owner=[$owner] admin=[$adminid]");
 check("fresh install: CREATED set", defined $created && $created eq "1", "created=[$created]");
+$row = q1("select MINROLE, (GROUPID is null) from CONTENT.SETS where NAME = 'Luminum Default'");
+my ($minrole, $gnull) = split /\t/, $row;
+check("fresh install: MINROLE defaults to 1 (unrestricted)",
+    defined $minrole && $minrole eq "1", "minrole=[$minrole]");
+check("fresh install: GROUPID defaults to NULL (no group restriction)",
+    defined $gnull && $gnull eq "1", "gnull=[$gnull]");
 
 # 2. re-run against the same database -> the set is left in place
 ($rc, $o) = run_setup("$tmp/root1", "lumcset1");
