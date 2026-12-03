@@ -1478,6 +1478,148 @@ check "console: content sets Edit Selected opens the edit form for the selected 
     $(grep -qF "csModifyBtn.addEventListener('click'" "$RUN/csets.html" 2>/dev/null \
         && grep -qF "view=csets&action=edit&id=" "$RUN/csets.html" 2>/dev/null; echo $?)
 
+# --- content set delete (api/csets.php POST ?action=delete) ------------------
+# The Delete Selected button posts the checked ids to the delete endpoint.
+# A deleted set's packages/sensors move to the default content sets
+# (SYSTEM.CONFIG DEFPKGSET/DEFSENSORSET, the server options' "Default
+# Content Set" dropdowns; the installer's "Luminum Default" set when the
+# stored value is missing or stale), the moved rows' category references
+# (the set's own CATEGORIES rows) are nulled, and the set's CATEGORIES
+# rows and SETS row are removed. Required ("Luminum Default"), locked, and
+# default sets are refused and reported back.
+check "console: content sets Delete Selected confirms via the overlay and posts to the delete endpoint" \
+    $(grep -qF "csDeleteBtn.addEventListener('click'" "$RUN/csets.html" 2>/dev/null \
+        && grep -qF '/api/csets.php?action=delete' "$RUN/csets.html" 2>/dev/null \
+        && grep -qF "LuminumOverlay.show" "$RUN/csets.html" 2>/dev/null; echo $?)
+
+# A fresh set with one package and one sensor, each in the set's category.
+code=$(curl -k -s -D "$RUN/cset3-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csname=Deploy Delete Set" \
+    --data-urlencode "csdesc=End-to-end content set delete by the deploy test" \
+    --data-urlencode "cat[]=n:Delta" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: content set for the delete test created (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+CSET3_ID=$(dbq "select ID from CONTENT.SETS where NAME='Deploy Delete Set';")
+DELTA_ID=$(dbq "select ID from CONTENT.CATEGORIES where CSID='$CSET3_ID' and NAME='Delta';")
+dbq "insert into CONTENT.PACKAGES (NAME,DESCRIPTION,CSET,CATEGORY,AUTHOR,CREATED) values ('Deploy Delete Pkg','Moved by the content set delete',$CSET3_ID,$DELTA_ID,$AUTHOR_ID,now());"
+PKG_DEL_ID=$(dbq "select ID from CONTENT.PACKAGES where NAME='Deploy Delete Pkg';")
+dbq "insert into CONTENT.SENSORS (NAME,DESCRIPTION,CSET,CATEGORY,AUTHOR,CREATED) values ('Deploy Delete Sensor','Moved by the content set delete',$CSET3_ID,$DELTA_ID,$AUTHOR_ID,now());"
+SEN_DEL_ID=$(dbq "select ID from CONTENT.SENSORS where NAME='Deploy Delete Sensor';")
+
+# A set that is the default for packages or sensors cannot be deleted -
+# its content would have nowhere to move. (SYSTEM.CONFIG has no unique
+# key, so the rows are replaced, not appended.)
+dbq "delete from SYSTEM.CONFIG where CKEY in ('DEFPKGSET','DEFSENSORSET'); insert into SYSTEM.CONFIG (CKEY,CVAL) values ('DEFPKGSET','$CSET3_ID'),('DEFSENSORSET','$CSET3_ID');"
+code=$(curl -k -s -o "$RUN/csetdel-def.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    --data "{\"ids\": [$CSET3_ID]}" "https://127.0.0.1:$WPORT/api/csets.php?action=delete")
+check "console: content set delete endpoint accepts the admin session (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$RUN/csetdel-def.json" 2>/dev/null)"
+check "console: deleting the default content set is refused and reported" \
+    $(python3 -c "
+import json, sys
+d = json.load(open('$RUN/csetdel-def.json'))
+sys.exit(0 if d['ok'] and d['deleted'] == [] and d['notfound'] == [] and len(d['blocked']) == 1 and d['blocked'][0]['id'] == $CSET3_ID and d['blocked'][0]['name'] == 'Deploy Delete Set' and d['blocked'][0]['reason'] == 'default content set' else 1)
+" 2>/dev/null; echo $?)
+check "console: the refused default set still exists with its content" \
+    $([ "$(dbq "select count(*) from CONTENT.SETS where ID='$CSET3_ID';")" = "1" ] \
+        && [ "$(dbq "select count(*) from CONTENT.PACKAGES where ID='$PKG_DEL_ID' and CSET='$CSET3_ID' and CATEGORY='$DELTA_ID';")" = "1" ] \
+        && [ "$(dbq "select count(*) from CONTENT.SENSORS where ID='$SEN_DEL_ID' and CSET='$CSET3_ID' and CATEGORY='$DELTA_ID';")" = "1" ]; echo $?)
+
+# The required "Luminum Default" set (seeded REQUIRED = 1) cannot be
+# deleted.
+code=$(curl -k -s -o "$RUN/csetdel-req.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    --data "{\"ids\": [$CSET_ID]}" "https://127.0.0.1:$WPORT/api/csets.php?action=delete")
+check "console: deleting the required 'Luminum Default' set is refused and reported" \
+    $(python3 -c "
+import json, sys
+d = json.load(open('$RUN/csetdel-req.json'))
+sys.exit(0 if d['ok'] and d['deleted'] == [] and d['notfound'] == [] and len(d['blocked']) == 1 and d['blocked'][0]['id'] == $CSET_ID and d['blocked'][0]['name'] == 'Luminum Default' and d['blocked'][0]['reason'] == 'required content set' else 1)
+" 2>/dev/null; echo $?)
+check "console: the required set still exists" \
+    $([ "$(dbq "select count(*) from CONTENT.SETS where ID='$CSET_ID' and NAME='Luminum Default';")" = "1" ]; echo $?)
+
+# A locked set cannot be deleted.
+code=$(curl -k -s -D "$RUN/cset4-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csname=Deploy Locked Set" \
+    --data-urlencode "csdesc=Locked content set for the delete test" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: locked content set for the delete test created (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+CSET4_ID=$(dbq "select ID from CONTENT.SETS where NAME='Deploy Locked Set';")
+dbq "update CONTENT.SETS set LOCKED=1 where ID='$CSET4_ID';"
+code=$(curl -k -s -o "$RUN/csetdel-locked.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    --data "{\"ids\": [$CSET4_ID]}" "https://127.0.0.1:$WPORT/api/csets.php?action=delete")
+check "console: deleting a locked content set is refused and reported" \
+    $(python3 -c "
+import json, sys
+d = json.load(open('$RUN/csetdel-locked.json'))
+sys.exit(0 if d['ok'] and d['deleted'] == [] and d['notfound'] == [] and len(d['blocked']) == 1 and d['blocked'][0]['id'] == $CSET4_ID and d['blocked'][0]['name'] == 'Deploy Locked Set' and d['blocked'][0]['reason'] == 'locked' else 1)
+" 2>/dev/null; echo $?)
+dbq "update CONTENT.SETS set LOCKED=0 where ID='$CSET4_ID';"
+
+# A POST without the CSRF token is a forged cross-site submission.
+code=$(curl -k -s -o "$RUN/csetdel-notoken.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" \
+    --data "{\"ids\": [$CSET4_ID]}" "https://127.0.0.1:$WPORT/api/csets.php?action=delete")
+check "console: content set delete POST without a CSRF token is rejected (403)" $([ "$code" = "403" ]; echo $?) "got: $code"
+
+# The default-set config is cleared: with no stored value the content
+# moves to the installer's "Luminum Default" set (the fallback).
+dbq "delete from SYSTEM.CONFIG where CKEY in ('DEFPKGSET','DEFSENSORSET');"
+code=$(curl -k -s -o "$RUN/csetdel.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    --data "{\"ids\": [$CSET3_ID, $CSET4_ID]}" "https://127.0.0.1:$WPORT/api/csets.php?action=delete")
+check "console: content set delete of two sets succeeds (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$RUN/csetdel.json" 2>/dev/null)"
+check "console: the delete response reports both sets deleted with their moved content counts" \
+    $(python3 -c "
+import json, sys
+d = json.load(open('$RUN/csetdel.json'))
+byid = {x['id']: x for x in d['deleted']}
+sys.exit(0 if d['ok'] and sorted(byid) == sorted([$CSET3_ID, $CSET4_ID]) and d['blocked'] == [] and d['notfound'] == []
+    and byid[$CSET3_ID]['packages'] == 1 and byid[$CSET3_ID]['sensors'] == 1
+    and byid[$CSET4_ID]['packages'] == 0 and byid[$CSET4_ID]['sensors'] == 0 else 1)
+" 2>/dev/null; echo $?)
+check "the deleted sets' rows and categories are gone" \
+    $([ "$(dbq "select count(*) from CONTENT.SETS where ID in ('$CSET3_ID','$CSET4_ID');")" = "0" ] \
+        && [ "$(dbq "select count(*) from CONTENT.CATEGORIES where CSID in ('$CSET3_ID','$CSET4_ID');")" = "0" ]; echo $?)
+check "the deleted set's package moved to the default set with its category reference nulled" \
+    $([ "$(dbq "select if(CSET='$CSET_ID' and CATEGORY is null,'yes','no') from CONTENT.PACKAGES where ID='$PKG_DEL_ID';")" = "yes" ]; echo $?)
+check "the deleted set's sensor moved to the default set with its category reference nulled" \
+    $([ "$(dbq "select if(CSET='$CSET_ID' and CATEGORY is null,'yes','no') from CONTENT.SENSORS where ID='$SEN_DEL_ID';")" = "yes" ]; echo $?)
+check "an unknown id is reported notfound" \
+    $(curl -k -s -o "$RUN/csetdel-ghost.json" -b "$RUN/cookies" \
+        -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+        --data '{"ids": [999999]}' "https://127.0.0.1:$WPORT/api/csets.php?action=delete" \
+        && python3 -c "
+import json, sys
+d = json.load(open('$RUN/csetdel-ghost.json'))
+sys.exit(0 if d['ok'] and d['deleted'] == [] and d['blocked'] == [] and d['notfound'] == [999999] else 1)
+" 2>/dev/null; echo $?)
+# Restore the config state this section started from: the sensor default
+# the earlier sensor section stored (the package default did not exist).
+dbq "insert into SYSTEM.CONFIG (CKEY,CVAL) values ('DEFSENSORSET','$CSET_ID');"
+
+# The required "Luminum Default" set cannot be edited either: the edit
+# form renders the required notice in place, and the POST is refused.
+code=$(curl -k -s -o "$RUN/cset-req.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=csets&action=edit&id=$CSET_ID")
+check "console: the edit form of the required set renders the required notice" \
+    $([ "$code" = "200" ] \
+        && grep -qF '<h1 style="color: red">Content Set Required</h1>' "$RUN/cset-req.html" 2>/dev/null; echo $?) "got: $code"
+code=$(curl -k -s -D "$RUN/cset-req-post.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "csetid=$CSET_ID" \
+    --data-urlencode "csname=Luminum Default" \
+    --data-urlencode "csdesc=Required edit attempt" \
+    "https://127.0.0.1:$WPORT/admin/csets.php")
+check "console: edit POST for the required set redirects with err=required" \
+    $(grep -qi "Location:.*action=edit&id=$CSET_ID&err=required" "$RUN/cset-req-post.hdr" 2>/dev/null; echo $?)
+check "console: the required edit refused the change" \
+    $([ "$(dbq "select if(DESCRIPTION='Default content set created by the Luminum installer' and MODIFIED is null,'yes','no') from CONTENT.SETS where ID='$CSET_ID';")" = "yes" ]; echo $?)
+
 # The Scheduled Actions table is still a row-less stub, but its header carries
 # the same displayed-of-total + selection structure so no markup change is
 # needed when the rows land.

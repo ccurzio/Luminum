@@ -53,11 +53,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 	$eg = function ($x) use ($db) { return mysqli_real_escape_string($db, $x); };
 	if ($editid !== null) {
 		// The set must exist (a stale edit form for a deleted set bounces
-		// to the list) and not be locked (LOCKED sets cannot be modified).
-		$xq = mysqli_query($db, "select ID,LOCKED from SETS where ID = $editid");
+		// to the list), not be required (REQUIRED sets - the installer's
+		// "Luminum Default" set is seeded REQUIRED = 1 - cannot be
+		// modified), and not be locked (LOCKED sets cannot be modified).
+		$xq = mysqli_query($db, "select ID,REQUIRED,LOCKED from SETS where ID = $editid");
 		$xrow = ($xq && mysqli_num_rows($xq) > 0) ? $xq->fetch_assoc() : null;
 		if ($xrow === null) {
 			header('Location: /index.php?view=csets');
+			exit;
+		}
+		if ((int)$xrow['REQUIRED'] === 1) {
+			header('Location: /index.php?view=csets&action=' . $back . '&err=required');
 			exit;
 		}
 		if ((int)$xrow['LOCKED'] === 1) {
@@ -214,6 +220,64 @@ if (csModifyBtn) {
 	});
 }
 
+// Delete Selected: confirm via the message overlay, then POST the checked
+// ids to the delete endpoint. The endpoint moves each deleted set's
+// packages/sensors to the default content sets and refuses required,
+// locked, and default sets, reporting them back; the rest are deleted.
+var csDeleteBtn = document.getElementById('delete');
+if (csDeleteBtn) {
+	csDeleteBtn.addEventListener('click', function () {
+		var ids = [];
+		document.querySelectorAll('input[class="contentset"]').forEach(function (cb) { if (cb.checked) { ids.push(cb.id.slice(2)); } });
+		if (ids.length === 0) { return; }
+		var plural = ids.length > 1 ? 's' : '';
+		LuminumOverlay.show({
+			title: 'Delete Content Set' + plural,
+			message: 'Delete ' + ids.length + ' content set' + plural + '? Packages and sensors in the deleted set' + plural + ' will be moved to the default content set' + plural + '.',
+			buttons: [
+				{ label: 'Cancel', onclick: function () { LuminumOverlay.hide(); } },
+				{ label: 'Delete', onclick: function () {
+					LuminumOverlay.hide();
+					fetch('/api/csets.php?action=delete', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content },
+						body: JSON.stringify({ ids: ids })
+					})
+					.then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+					.then(function (res) {
+						if (!res.ok) {
+							LuminumOverlay.show({
+								title: 'Delete Failed',
+								message: res.d.error || 'The content sets could not be deleted.',
+								buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
+							});
+							return;
+						}
+						var blocked = res.d.blocked || [];
+						if (blocked.length > 0) {
+							var names = blocked.map(function (b) { return b.name + ' (' + b.reason + ')'; }).join('; ');
+							LuminumOverlay.show({
+								title: 'Some Content Sets Were Not Deleted',
+								message: 'The following content sets could not be deleted: ' + names + '. The rest were deleted.',
+								buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); window.location.href = '/index.php?view=csets'; } }]
+							});
+							return;
+						}
+						window.location.href = '/index.php?view=csets';
+					})
+					.catch(function () {
+						LuminumOverlay.show({
+							title: 'Delete Failed',
+							message: 'The delete request could not be completed.',
+							buttons: [{ label: 'OK', onclick: function () { LuminumOverlay.hide(); } }]
+						});
+					});
+				} }
+			]
+		});
+	});
+}
+
 function rowHighlight(idnum) {
 	var checkBox = document.getElementById("ID" + idnum);
 	const checkboxes = document.querySelectorAll('input[class="contentset"]');
@@ -318,7 +382,7 @@ function removeLetters(str) {
 	if ($_GET["action"] == "edit") {
 		$cid = (isset($_GET["id"]) && preg_match('/^[1-9][0-9]*$/', $_GET["id"])) ? (int)$_GET["id"] : 0;
 		if ($cid !== 0) {
-			$cq = mysqli_query($db, "select ID,NAME,DESCRIPTION,MINROLE,GROUPID,LOCKED from SETS where ID = $cid");
+			$cq = mysqli_query($db, "select ID,NAME,DESCRIPTION,REQUIRED,MINROLE,GROUPID,LOCKED from SETS where ID = $cid");
 			$cs = ($cq && mysqli_num_rows($cq) > 0) ? $cq->fetch_assoc() : null;
 		}
 	}
@@ -349,6 +413,10 @@ function removeLetters(str) {
 	?>
 	<?php if ($_GET["action"] == "edit" && $cs === null): ?>
 	<h1 style="color: red">Content Set Not Found</h1>
+
+	<?php elseif ($_GET["action"] == "edit" && (int)$cs['REQUIRED'] === 1): ?>
+	<h1 style="color: red">Content Set Required</h1>
+	<p>This content set is required by the system and cannot be modified.</p>
 
 	<?php elseif ($_GET["action"] == "edit" && (int)$cs['LOCKED'] === 1): ?>
 	<h1 style="color: red">Content Set Locked</h1>

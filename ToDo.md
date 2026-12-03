@@ -480,6 +480,7 @@ TBD
 |&#10003;|**Completed**  |Content Sets                |Presents a table displaying information about system content sets                       |
 |&#10003;|**Completed**  |Create Content Set          |User interface to create content sets                                                   |
 |&#10003;|**Completed**  |Edit Content Set            |User interface to edit an existing content set                                          |
+|&#10003;|**Completed**  |Delete Content Set          |User interface to delete content sets, moving their packages and sensors to defaults    |
 </li>
 
 <li>

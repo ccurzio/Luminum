@@ -107,6 +107,7 @@ function luminum_cset_error_message($code) {
 		'cat' => 'A category name is invalid: it must be 1-128 characters, begin with a letter or number, and contain only letters, numbers, spaces, underscores, dashes, and dots.',
 		'dupname' => 'A content set with that name already exists.',
 		'groupmissing' => 'The selected user group no longer exists.',
+		'required' => 'This content set is required by the system and cannot be modified.',
 		'locked' => 'This content set is locked and cannot be modified.',
 		'save' => 'Saving the content set failed.',
 		'csrf' => 'The form submission was rejected (missing security token). Please try again.',

@@ -116,7 +116,7 @@ foreach (['n:', 'n:' . str_repeat('a', 129), 'n:-lead', 'n:bad/name', 'bare name
 }
 
 // --- error messages -----------------------------------------------------------
-foreach (['name', 'desc', 'role', 'group', 'cat', 'dupname', 'groupmissing', 'locked', 'save', 'csrf'] as $code) {
+foreach (['name', 'desc', 'role', 'group', 'cat', 'dupname', 'groupmissing', 'required', 'locked', 'save', 'csrf'] as $code) {
     $msg = luminum_cset_error_message($code);
     ok("error message for '$code' is non-empty", is_string($msg) && $msg !== '');
 }
