@@ -868,7 +868,7 @@ document.getElementById('cancel').addEventListener('click', function (e) {
 	e.preventDefault();
 	LuminumOverlay.show({
 		title: 'Unsaved Changes',
-		message: 'Are you sure you want to cancel?',
+		message: 'You have made changes to this sensor that have not been saved. Are you sure you want to cancel?',
 		buttons: [
 			{ label: 'Go Back', onclick: function () { LuminumOverlay.hide(); } },
 			{ label: 'Confirm', onclick: function () { LuminumOverlay.hide(); window.location.href = '/index.php?view=sensors'; } }

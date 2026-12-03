@@ -634,9 +634,10 @@ grep -q 'id="contentset" name="contentset" tabindex="6"' "$RUN/sensor-new.html" 
 grep -q 'id="category" name="category" tabindex="7"' "$RUN/sensor-new.html" 2>/dev/null || tabflag=1
 check "console: the sensor form's top fields tab in label order (tabindex 1-7)" "$tabflag"
 # The Cancel button's unsaved-changes overlay (both sensor and package
-# forms) asks "Are you sure you want to cancel?" with Go Back / Confirm.
+# forms) asks "You have made changes to this <sensor|package> that have
+# not been saved. Are you sure you want to cancel?" with Go Back / Confirm.
 check "console: the sensor form's cancel overlay asks to confirm with Go Back and Confirm" \
-    $(grep -q "message: 'Are you sure you want to cancel?'" "$RUN/sensor-new.html" 2>/dev/null \
+    $(grep -q "message: 'You have made changes to this sensor that have not been saved. Are you sure you want to cancel?'" "$RUN/sensor-new.html" 2>/dev/null \
         && grep -q "label: 'Go Back'" "$RUN/sensor-new.html" 2>/dev/null \
         && grep -q "label: 'Confirm'" "$RUN/sensor-new.html" 2>/dev/null \
         && ! grep -q "Leave without saving them?" "$RUN/sensor-new.html" 2>/dev/null \
@@ -798,7 +799,7 @@ check "console: package create form renders (200)" $([ "$code" = "200" ]; echo $
 check "console: the package form carries the CSRF token field" \
     $(grep -q "name=\"csrf\" value=\"$CSRF\"" "$RUN/package-new.html" 2>/dev/null; echo $?)
 check "console: the package form's cancel overlay asks to confirm with Go Back and Confirm" \
-    $(grep -q "message: 'Are you sure you want to cancel?'" "$RUN/package-new.html" 2>/dev/null \
+    $(grep -q "message: 'You have made changes to this package that have not been saved. Are you sure you want to cancel?'" "$RUN/package-new.html" 2>/dev/null \
         && grep -q "label: 'Go Back'" "$RUN/package-new.html" 2>/dev/null \
         && grep -q "label: 'Confirm'" "$RUN/package-new.html" 2>/dev/null \
         && ! grep -q "Leave without saving them?" "$RUN/package-new.html" 2>/dev/null \
