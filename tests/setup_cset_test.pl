@@ -5,9 +5,12 @@
 #   1. fresh install: exactly one SETS row named "Luminum Default",
 #      owned by the console administrator, REQUIRED = 1 (system set,
 #      cannot be deleted), LOCKED = 0 (so it appears in the server
-#      options' "Default Content Set" dropdowns), CREATED set
+#      options' "Default Content Set" dropdowns), CREATED set, and the
+#      six starter categories (General, Hardware, Operating System,
+#      Software, Files, Network) seeded in CATEGORIES
 #   2. re-run of the installer against the same database: the set is left
-#      in place (same ID, same CREATED, still exactly one row)
+#      in place (same ID, same CREATED, still exactly one row, no
+#      duplicate categories)
 #
 # Spins up a scratch MariaDB and runs setup.pl non-interactively with
 # --no-start.
@@ -170,6 +173,10 @@ check("fresh install: MINROLE defaults to 1 (unrestricted)",
     defined $minrole && $minrole eq "1", "minrole=[$minrole]");
 check("fresh install: GROUPID defaults to NULL (no group restriction)",
     defined $gnull && $gnull eq "1", "gnull=[$gnull]");
+$row = q1("select group_concat(c.NAME order by c.NAME separator ',') from CONTENT.CATEGORIES c join CONTENT.SETS s on s.ID = c.CSID where s.NAME = 'Luminum Default'");
+check("fresh install: the six starter categories are seeded",
+    defined $row && $row eq "Files,General,Hardware,Network,Operating System,Software",
+    "cats=[$row]");
 
 # 2. re-run against the same database -> the set is left in place
 ($rc, $o) = run_setup("$tmp/root1", "lumcset1");
@@ -183,6 +190,8 @@ my ($id2, $created2) = split /\t/, $row2;
 check("re-run: same set ID (row untouched)", defined $id2 && defined $id && $id2 eq $id,
     "id=[$id2] original=[$id]");
 check("re-run: CREATED preserved", defined $created2 && $created2 eq "1", "created=[$created2]");
+$count = q1("select count(*) from CONTENT.CATEGORIES c join CONTENT.SETS s on s.ID = c.CSID where s.NAME = 'Luminum Default'");
+check("re-run: categories not duplicated (still six)", $count eq "6", "count=[$count]");
 
 # ---------------------------------------------------------------------------
 print "-" x 60, "\n";

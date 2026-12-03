@@ -1594,7 +1594,9 @@ sub seed_admin_user {
 # administrator. REQUIRED = 1: the set is needed by the system and
 # cannot be deleted. LOCKED = 0: it must stay selectable in the server
 # options' "Default Content Set" dropdowns (which list only unlocked
-# sets) and editable by the administrator.
+# sets) and editable by the administrator. A fresh set is seeded with
+# the starter categories (General, Hardware, Operating System,
+# Software, Files, Network) so content can be categorized immediately.
 # Idempotent: an existing set with the same name is left untouched.
 #
 sub seed_default_cset {
@@ -1614,6 +1616,17 @@ sub seed_default_cset {
 		$sth->execute("Luminum Default", "Default content set created by the Luminum installer", $owner)
 			or die "CONTENT.SETS insert failed: " . ($sth->errstr || "unknown error");
 		$log->("  created content set 'Luminum Default'");
+		# The starter categories so content can be categorized immediately.
+		$sth = $dbh->prepare("select ID from CONTENT.SETS where NAME = ?");
+		$sth->execute("Luminum Default");
+		my ($csid) = $sth->fetchrow_array();
+		die "CONTENT.SETS lookup failed after insert" unless defined $csid;
+		$sth = $dbh->prepare("insert into CONTENT.CATEGORIES (CSID, NAME) values (?, ?)");
+		for my $cat ("General", "Hardware", "Operating System", "Software", "Files", "Network") {
+			$sth->execute($csid, $cat)
+				or die "CONTENT.CATEGORIES insert failed for $cat: " . ($sth->errstr || "unknown error");
+			}
+		$log->("  seeded categories: General, Hardware, Operating System, Software, Files, Network");
 		1;
 		};
 	unless ($rc) { warn "[setup] default content set seed failed: $@"; return 0; }
