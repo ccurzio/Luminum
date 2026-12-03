@@ -281,9 +281,11 @@ foreach ($aid_list as $aid) {
 		// deploy enqueued from the console is Ad-Hoc; Scheduled and Recurring
 		// derive from the repeat schedule (interval) when that feature lands.
 		'type' => 'Ad-Hoc',
-		// No backing data yet: the interval (the action's repeat schedule),
-		// the distribution, and the description light up when those features
-		// land.
+		// No backing data yet: the name (the action's own name, distinct
+		// from the package name), the interval (the action's repeat
+		// schedule), the distribution, and the description light up when
+		// the Deploy Action screen and the repeat schedule land.
+		'name' => null,
 		'interval' => null,
 		'distribute' => null,
 		'description' => null,

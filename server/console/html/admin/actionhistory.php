@@ -35,7 +35,7 @@ $actioncount = 0;
 			<button id="getinfo" class="formgo" style="margin-top: 5px; margin-right: 0;" disabled="disabled">Get Info</button>
 		</div>
 		<table id="ahtable" style="margin-top: 10px; table-layout: fixed;">
-		<colgroup><col style="width: 32px;"><col style="width: 75px;"><col><col style="width: 120px;"><col style="width: 75px;"><col style="width: 100px;"><col style="width: 150px;"><col style="width: 150px;"></colgroup>
+		<colgroup><col style="width: 32px;"><col style="width: 75px;"><col><col><col style="width: 120px;"><col style="width: 75px;"><col style="width: 150px;"><col style="width: 150px;"></colgroup>
 		<tr class="luminum-bar"><td colspan="8"><div style="position: absolute; padding-top: 5px; padding-left: 5px;"><img id="refresh" src="icons/refresh.png" style="cursor: pointer; width: 15px; height: 15px; vertical-align: top;" onclick="ahRefresh()">&nbsp;&nbsp;<span id="viscount"><?php print $actioncount; ?></span> of <span id="totcount"><?php print $actioncount; ?></span> Items <span id="selcount"></span></div><div style="float: right; text-align: right; padding-right: 5px;">Filter: <input type="text" id="actionhistoryfilter" style="font-size: 15px; padding: 3px; margin-top: 0;" <?php if ($actioncount == 0) { print "disabled=\"disabled\""; } ?> maxlength="64"></div></td></tr>
 		<tbody id="ahtable-head"></tbody>
 		<tbody data-luminum-body id="ahtable-body"></tbody>
@@ -49,16 +49,20 @@ $actioncount = 0;
 
 var ahConfig = {
 	emptyMessage: 'No Results',
-	searchKeys: ['hostname', 'package', 'issuer', 'status', 'type', 'start', 'end'],
+	searchKeys: ['name', 'package', 'issuer', 'status', 'type', 'start', 'end'],
 	columns: [
 		{ type: 'checkbox', width: '15px', inputClass: 'ahrow', idPrefix: 'ID',
 		  header: '<input id="ahselectall" type="checkbox">' },
 		{ key: 'status', label: 'Status', width: '75px', align: 'center',
 		  render: function (row) { return ahStatusCell(row); } },
-		{ key: 'package', label: 'Name' },
+		// Name is the action's own name (the Deploy Action screen's field);
+		// the API serves it reserved (null) until that screen lands, so the
+		// cell shows an em dash like the other no-data cells.
+		{ key: 'name', label: 'Name',
+		  render: function (row) { return row.name ? LuminumTable.escapeHTML(row.name) : '&mdash;'; } },
+		{ key: 'package', label: 'Package' },
 		{ key: 'issuer', label: 'Issuer', width: '120px' },
 		{ key: 'type', label: 'Type', width: '75px' },
-		{ key: 'hostname', label: 'Targeted', width: '100px' },
 		{ key: 'start', label: 'Start Date', width: '150px' },
 		{ key: 'end', label: 'End Date', width: '150px' }
 	]
@@ -107,9 +111,9 @@ function ahMapAction(a) {
 		id: a.command,
 		aid: a.action,
 		status: a.status,
+		name: a.name,
 		package: a.package,
 		pkgid: a.pkgid,
-		hostname: a.hostname,
 		issuer: a.issuer,
 		type: a.type || 'Ad-Hoc',
 		start: a.created || '',

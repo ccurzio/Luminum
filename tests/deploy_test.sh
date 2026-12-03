@@ -1335,19 +1335,22 @@ check "console: action history displayed count tracks the text filter" \
 check "console: action history renders its header and body via LuminumTable" \
     $(grep -qF "LuminumTable.headerHTML(ahConfig)" "$RUN/actionhistory.html" 2>/dev/null \
         && grep -qF "LuminumTable.render(ahTableEl, ahConfig" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
-# The table's columns: Status, Name, Issuer, Type, Targeted, Start Date,
-# End Date - the Issuer column sits between Name and Type, the endpoint
-# column reads Targeted, and the Last Modification / Modified By columns
-# are gone (the API still serves those fields for the details page).
+# The table's columns: Status, Name, Package, Issuer, Type, Start Date,
+# End Date - Name is the action's own name (the API serves it reserved,
+# null until the Deploy Action screen lands), Package is the deployed
+# package's name, the Issuer column sits between Package and Type, the
+# Targeted column is gone (the API still serves the hostname for the
+# details page), and the Last Modification / Modified By columns are gone
+# (the API still serves those fields for the details page).
 python3 - "$RUN/actionhistory.html" <<'EOF'
 import re, sys
 html = open(sys.argv[1]).read()
 m = re.search(r"var ahConfig = \{(.*?)\n\};", html, re.S)
 assert m, "ahConfig not found"
 labels = re.findall(r"label: '([^']+)'", m.group(1))
-assert labels == ['Status', 'Name', 'Issuer', 'Type', 'Targeted', 'Start Date', 'End Date'], labels
+assert labels == ['Status', 'Name', 'Package', 'Issuer', 'Type', 'Start Date', 'End Date'], labels
 EOF
-check "console: action history columns are Status, Name, Issuer, Type, Targeted, Start Date, End Date" $?
+check "console: action history columns are Status, Name, Package, Issuer, Type, Start Date, End Date" $?
 check "console: action history drops the Last Modification and Modified By columns" \
     $(! grep -qF "'Last Modification'" "$RUN/actionhistory.html" 2>/dev/null \
         && ! grep -qF "'Modified By'" "$RUN/actionhistory.html" 2>/dev/null; echo $?)
