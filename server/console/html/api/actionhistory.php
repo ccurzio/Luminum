@@ -64,6 +64,11 @@ while ($row = mysqli_fetch_assoc($result)) {
 	$dd = is_array($dd) ? $dd : [];
 	$row['pkgid'] = (isset($dd['pkgid']) && is_numeric($dd['pkgid'])) ? (int)$dd['pkgid'] : null;
 	$row['parent'] = (isset($dd['parent']) && is_string($dd['parent']) && $dd['parent'] !== '') ? $dd['parent'] : null;
+	// The action's own name and description (the Deploy Action screen's
+	// fields, carried in the command's DATA): null for deploys enqueued
+	// without them (the legacy shape).
+	$row['name'] = (isset($dd['name']) && is_string($dd['name']) && $dd['name'] !== '') ? $dd['name'] : null;
+	$row['description'] = (isset($dd['description']) && is_string($dd['description']) && $dd['description'] !== '') ? $dd['description'] : null;
 	$commands[] = $row;
 	$by_qid[$row['QID']] = $row;
 }
@@ -281,14 +286,15 @@ foreach ($aid_list as $aid) {
 		// deploy enqueued from the console is Ad-Hoc; Scheduled and Recurring
 		// derive from the repeat schedule (interval) when that feature lands.
 		'type' => 'Ad-Hoc',
-		// No backing data yet: the name (the action's own name, distinct
-		// from the package name), the interval (the action's repeat
-		// schedule), the distribution, and the description light up when
-		// the Deploy Action screen and the repeat schedule land.
-		'name' => null,
+		// The action's own name and description (the Deploy Action
+		// screen's fields, carried in the enqueuing command's DATA): null
+		// for deploys enqueued without them. The interval (the action's
+		// repeat schedule) and the distribution still have no backing data
+		// until the repeat schedule lands.
+		'name' => $first['name'],
 		'interval' => null,
 		'distribute' => null,
-		'description' => null,
+		'description' => $first['description'],
 		'created_ts' => (int)$first['CREATED_TS'],
 		'created' => date('Y-m-d H:i', (int)$first['CREATED_TS']),
 		'ended_ts' => $ended,

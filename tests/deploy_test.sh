@@ -1570,6 +1570,127 @@ assert 'aiApply()' in handler, "row change handler does not re-render (highlight
 EOF
 check "console: action info re-renders the table on a row selection change" $?
 
+# The Deploy Action page (the Endpoint Status page's deploy overlay, now a
+# full page): the selected endpoints ride one comma-separated targets=
+# parameter, and the form collects the action's name (required), its
+# description, the package (a text field with a package-name autocomplete
+# in the query builder's sensor popup style), and the schedule row. Deploy
+# queues one deploy command per target UID (the shared batch id groups the
+# fan-out as one action) and redirects to the action's Action Info page;
+# the minimum action target confirmation (TARGETCONF / TCONFTHRESHOLD)
+# gates a confirmation popup naming the endpoint count.
+code=$(curl -k -s -o "$RUN/deploy.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=deploy&targets=$UID_C")
+check "console: deploy action page renders (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+check "console: deploy action header is Deploy Action" \
+    $(grep -qF '<h1>Deploy Action</h1>' "$RUN/deploy.html" 2>/dev/null; echo $?)
+python3 - "$RUN/deploy.html" "$UID_C" <<'EOF'
+import sys
+html = open(sys.argv[1]).read()
+uid = sys.argv[2]
+# The Cancel/Deploy row sits above the content box, Cancel first, Deploy
+# disabled until the required fields are complete.
+i1 = html.find('>Cancel</button>')
+i2 = html.find('>Deploy</button>')
+i3 = html.find('class="module-content"')
+assert 0 <= i1 < i2 < i3, (i1, i2, i3)
+assert 'disabled="disabled"' in html[i2 - 200:i2], "deploy button is not disabled initially"
+# The form fields, in order: the required Action Name (red asterisk) and
+# its 40% input, the Description textarea, a divider, the Deployment
+# Package 40% input, a divider, and the schedule row.
+j1 = html.find('Action Name: <span style="color: red;">*</span>')
+j2 = html.find('id="actionname"')
+j3 = html.find('Description:')
+j4 = html.find('id="actiondesc"')
+j5 = html.find('Deployment Package:')
+j6 = html.find('id="actionpkg"')
+j7 = html.find('Schedule Type:')
+assert -1 not in (j1, j2, j3, j4, j5, j6, j7), (j1, j2, j3, j4, j5, j6, j7)
+assert j1 < j2 < j3 < j4 < j5 < j6 < j7, (j1, j2, j3, j4, j5, j6, j7)
+assert html.count('<hr') == 2, "expected the two form dividers"
+assert 'style="width: 40%;"' in html[j2 - 200:j2 + 200], "action name input is not 40% wide"
+assert 'style="width: 40%;"' in html[j6 - 200:j6 + 200], "package input is not 40% wide"
+# The schedule row: the type dropdown (One Time first), the checkbox-gated
+# Start Time (disabled, pre-filled ASAP), and the checkbox-gated Distribute
+# Over (disabled number + disabled Minutes/Hours/Days dropdown).
+s1 = html.find('id="schedtype"')
+s2 = html.find('id="starttimechk"')
+s3 = html.find('id="starttime"')
+s4 = html.find('id="distributechk"')
+s5 = html.find('id="distnum"')
+s6 = html.find('id="distunit"')
+assert -1 not in (s1, s2, s3, s4, s5, s6), (s1, s2, s3, s4, s5, s6)
+assert s1 < s2 < s3 < s4 < s5 < s6, (s1, s2, s3, s4, s5, s6)
+seg = html[s1:s1 + 500]
+assert 'One Time Deployment' in seg and 'Recurring Deployment' in seg, seg
+assert 'value="ASAP"' in html[s3 - 100:s3 + 200] and 'disabled="disabled"' in html[s3 - 100:s3 + 200]
+assert 'disabled="disabled"' in html[s5 - 100:s5 + 200]
+assert 'disabled="disabled"' in html[s6 - 100:s6 + 100]
+assert 'Minutes' in html[s6:s6 + 300] and 'Hours' in html[s6:s6 + 300] and 'Days' in html[s6:s6 + 300]
+# The targets and the confirmation gate ride the page's JS state (the
+# fresh install seeds TARGETCONF = Enabled, TCONFTHRESHOLD = 250).
+m = html.find('var DP_TARGETS = [')
+assert m != -1, "DP_TARGETS not found"
+arr = html[m:html.find('];', m)]
+assert uid in arr, arr
+assert 'var DP_CONFIRM = true;' in html, "TARGETCONF defaults to Enabled"
+assert 'var DP_THRESHOLD = 250;' in html, "TCONFTHRESHOLD defaults to 250"
+EOF
+check "console: deploy action form carries the fields, the schedule row, and the targets" $?
+check "console: deploy action carries the package autocomplete wiring" \
+    $(grep -qF "/api/packages.php" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "dpShow()" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "dpFilterPkgs" "$RUN/deploy.html" 2>/dev/null; echo $?)
+check "console: deploy action cancel warns through the overlay with Go Back and Confirm" \
+    $(grep -qF "title: 'Cancel Action Deployment?'" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "message: 'Are you sure you want to cancel this action?'" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "label: 'Go Back'" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "label: 'Confirm'" "$RUN/deploy.html" 2>/dev/null; echo $?)
+check "console: deploy action gates the confirmation on the minimum action target confirmation" \
+    $(grep -qF "DP_CONFIRM && DP_TARGETS.length >= DP_THRESHOLD" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "will target ' + DP_TARGETS.length + ' endpoints" "$RUN/deploy.html" 2>/dev/null; echo $?)
+check "console: deploy action queues one command per target with the shared batch and the name" \
+    $(grep -qF "action: 'deploy'" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "batch: batch" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "name: name" "$RUN/deploy.html" 2>/dev/null \
+        && grep -qF "view=actioninfo&action=" "$RUN/deploy.html" 2>/dev/null; echo $?)
+code=$(curl -k -s -o "$RUN/deploy-empty.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=deploy")
+check "console: deploy action without targets renders the back link (200)" \
+    $([ "$code" = "200" ] \
+        && grep -qF 'No endpoints were selected' "$RUN/deploy-empty.html" 2>/dev/null \
+        && grep -qF 'view=endpointstatus' "$RUN/deploy-empty.html" 2>/dev/null; echo $?) "got: $code"
+# The Endpoint Status page's Deploy Action button navigates to the page
+# with the selected UIDs (the old package-select overlay is gone).
+check "console: endpoint status deploy button opens the deploy action page" \
+    $(grep -qF "view=deploy&targets=" "$RUN/cstatus.html" 2>/dev/null; echo $?)
+check "console: endpoint status carries no deploy overlay wiring" \
+    $(! grep -qF 'cstatusDeploy' "$RUN/cstatus.html" 2>/dev/null \
+        && ! grep -qF 'deploypkg' "$RUN/cstatus.html" 2>/dev/null; echo $?)
+# A deploy enqueued the way the page's JS does (name and description in
+# the body) serves them through the action history API: the table's Name
+# column and the Action Info page's details.
+DPBATCH=$(python3 -c 'import uuid;print(uuid.uuid4())')
+DPKG_ID=$(dbq "select ID from CONTENT.PACKAGES where NAME='Deploy Test Package';")
+code=$(curl -k -s -o "$RUN/deploy-post.json" -w '%{http_code}' -b "$RUN/cookies" \
+    -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" \
+    --data "{\"target\": \"$UID_C\", \"action\": \"deploy\", \"pkgid\": $DPKG_ID, \"batch\": \"$DPBATCH\", \"name\": \"E2E Deploy\", \"description\": \"Deployed by the deploy test\"}" \
+    "https://127.0.0.1:$WPORT/api/commands.php")
+check "console: a named deploy is accepted (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$RUN/deploy-post.json")"
+code=$(curl -k -s -o "$RUN/deploy-ah.json" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/api/actionhistory.php?action=$DPBATCH")
+check "console: action history API renders after the named deploy (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+python3 - "$RUN/deploy-ah.json" "$DPBATCH" <<'EOF'
+import json, sys
+data = json.load(open(sys.argv[1]))
+a = next((x for x in data["actions"] if x["action"] == sys.argv[2]), None)
+assert a is not None, "named deploy missing from action history"
+assert a["name"] == "E2E Deploy", a
+assert a["description"] == "Deployed by the deploy test", a
+assert a["package"] == "Deploy Test Package", a
+EOF
+check "console: the action history serves the named deploy's name, description, and package" $? "$(cat "$RUN/deploy-ah.json")"
+
 # The User Accounts list carries the same displayed-of-total + selection
 # counters as the other console tables.
 code=$(curl -k -s -o "$RUN/users.html" -w '%{http_code}' -b "$RUN/cookies" \

@@ -13,6 +13,14 @@
 //   { "target": "42", "action": "query",
 //     "sensors": [ { "sid": 7 }, { "sid": 9, "params": { "host": "db-01" } } ] }
 //
+//   { "target": "42", "action": "deploy", "pkgid": 7,
+//     "batch": "a shared UUIDv4 for a multi-endpoint fan-out",
+//     "name": "the action's own name", "description": "the action's description" }
+//
+// "name" and "description" are optional (the Deploy Action screen's fields);
+// when present they are validated and carried in the command's DATA so the
+// action history serves them.
+//
 // "target" may also be "all" (broadcast; the worker's all/cmd topic). With
 // an optional "conditions" tree (protocol 7.3), only endpoints on which the
 // tree evaluates true answer - the tree's sensors ride the config command
@@ -118,6 +126,18 @@ if ($action === 'deploy') {
 		json_error("Package " . $pkgid . " has no files for " . $os, 400);
 	}
 
+	// The action's own name and description (the Deploy Action screen's
+	// fields): optional, validated when present, and carried in the
+	// command's DATA so the action history can serve them.
+	$name = $body['name'] ?? null;
+	if ($name !== null && ($name = luminum_validate_action_name($name)) === null) {
+		json_error('Invalid name: must be 1-128 characters', 400);
+	}
+	$description = $body['description'] ?? null;
+	if ($description !== null && ($description = luminum_validate_action_description($description)) === null) {
+		json_error('Invalid description: must be 1-1024 characters', 400);
+	}
+
 	// The shared action id: the console generates one UUID per multi-select
 	// deploy operation and sends it with every per-UID POST, so the action
 	// history groups the fanned-out rows as one action. A deploy without one
@@ -132,7 +152,7 @@ if ($action === 'deploy') {
 		$qid = luminum_uuid4();
 	}
 	$eg_batch = mysqli_real_escape_string($db, $batch);
-	$eg_data = mysqli_real_escape_string($db, luminum_deploy_command_data($pkgid));
+	$eg_data = mysqli_real_escape_string($db, luminum_deploy_command_data($pkgid, $name, $description));
 	api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,BATCH,USERID,STATUS,CREATED) values ('$eg_sid','$uid','core','deploy','$eg_data','$qid','$eg_batch',$userid_sql,'PENDING',now())", 'CLIENTS');
 
 	json_out([

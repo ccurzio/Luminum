@@ -51,9 +51,36 @@ function luminum_validate_pkgid($pkgid) {
 // (P2PTOKENS.AID) are keyed by the command's QID - the action history joins
 // on it. A re-route's DATA additionally carries exclude_sources (the failed
 // grant's peers) and parent (the root deploy's QID, so the history groups
-// the chain under the original).
-function luminum_deploy_command_data($pkgid) {
-	return json_encode(['pkgid' => $pkgid]);
+// the chain under the original). $name and $description (the Deploy Action
+// screen's fields, validated by the luminum_validate_action_* helpers) are
+// carried when given - the action history serves them as the action's Name
+// and Description - and omitted when null (a deploy enqueued without the
+// screen's fields keeps the legacy shape).
+function luminum_deploy_command_data($pkgid, $name = null, $description = null) {
+	$data = ['pkgid' => $pkgid];
+	if ($name !== null) { $data['name'] = $name; }
+	if ($description !== null) { $data['description'] = $description; }
+	return json_encode($data);
+}
+
+// The Deploy Action screen's action name: a non-empty string of at most 128
+// characters (the form field's maxlength), trimmed. Returns the trimmed
+// name, or null when the value is not a valid name.
+function luminum_validate_action_name($name) {
+	if (!is_string($name)) { return null; }
+	$name = trim($name);
+	if ($name === '' || strlen($name) > 128) { return null; }
+	return $name;
+}
+
+// The Deploy Action screen's action description: a non-empty string of at
+// most 1024 characters (the form field's maxlength), trimmed. Returns the
+// trimmed description, or null when the value is not a valid description.
+function luminum_validate_action_description($description) {
+	if (!is_string($description)) { return null; }
+	$description = trim($description);
+	if ($description === '' || strlen($description) > 1024) { return null; }
+	return $description;
 }
 
 // The CONTENT.SENSORS (type, script) column pair for a client platform

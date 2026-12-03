@@ -486,6 +486,42 @@ check "action history ?action= narrows to the fan-out action" \
         && grep -q "$FANOUT_BATCH" "$SCRATCH/ah3-action.json"; echo $?) "got: $code"
 code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"batch\": \"not-a-uuid\"}")
 check "a deploy with an invalid batch is rejected (400)" $([ "$code" = "400" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+
+# --- the Deploy Action screen's name/description --------------------------------
+# The deploy's own name and description (the Deploy Action screen's fields)
+# are optional: a deploy without them keeps the legacy DATA shape (covered
+# above - the history serves null), and a deploy with them carries them in
+# the command's DATA, which the action history serves as the action's Name
+# and Description.
+NAMED_BATCH="33333333-4444-4555-8666-777788889999"
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"batch\": \"$NAMED_BATCH\", \"name\": \"Fleet Patch\", \"description\": \"Deploy the July patch set\"}")
+check "a deploy with a name and description is accepted (200)" $([ "$code" = "200" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+check "the named row carries the name and description in its DATA" \
+    $([ "$(dbq "select if(DATA like '%\\\"name\\\":\\\"Fleet Patch\\\"%' and DATA like '%\\\"description\\\":\\\"Deploy the July patch set\\\"%','yes','no') from CLIENTS.COMMANDS where BATCH='$NAMED_BATCH';")" = "yes" ]; echo $?)
+code=$(curl -s -o "$SCRATCH/ah4.json" -w '%{http_code}' -b "$JAR_ADMIN" "$BASE/api/actionhistory.php?action=$NAMED_BATCH")
+check "action history API re-renders after the named deploy (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
+python3 - "$SCRATCH/ah4.json" "$NAMED_BATCH" <<'EOF'
+import json, sys
+data = json.load(open(sys.argv[1]))
+a = next((x for x in data["actions"] if x["action"] == sys.argv[2]), None)
+assert a is not None, "named deploy missing from action history"
+assert a["name"] == "Fleet Patch", a
+assert a["description"] == "Deploy the July patch set", a
+assert a["package"] == "Deploy OK Pkg", a
+EOF
+check "the action history serves the action's name and description" $? "$(cat "$SCRATCH/ah4.json")"
+# A name or description that is present but invalid is rejected (400) and
+# enqueues nothing.
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"name\": \"   \"}")
+check "a blank name is rejected (400)" $([ "$code" = "400" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+check "the blank-name rejection names the field" $(grep -q 'Invalid name' "$SCRATCH/last.json"; echo $?)
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"name\": \"$(python3 -c 'print("x" * 129)')\"}")
+check "an over-long name is rejected (400)" $([ "$code" = "400" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+code=$(post "$JAR_ADMIN" "$ADMIN_CSRF" "{\"target\": \"$UID_OK\", \"action\": \"deploy\", \"pkgid\": $PKG_OK, \"description\": \"$(python3 -c 'print("y" * 1025)')\"}")
+check "an over-long description is rejected (400)" $([ "$code" = "400" ]; echo $?) "got: $code $(cat "$SCRATCH/last.json")"
+check "the over-long description rejection names the field" $(grep -q 'Invalid description' "$SCRATCH/last.json"; echo $?)
+check "rejected named deploys enqueued nothing" \
+    $([ "$(dbq "select count(*) from CLIENTS.COMMANDS where ACTION='deploy' and DATA like '%\\\"name\\\"%';")" = "1" ]; echo $?)
 code=$(curl -s -o "$SCRATCH/ah-post.json" -w '%{http_code}' -b "$JAR_ADMIN" -X POST "$BASE/api/actionhistory.php")
 check "action history API rejects POST (405)" $([ "$code" = "405" ]; echo $?) "got: $code"
 

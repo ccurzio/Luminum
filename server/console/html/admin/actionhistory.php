@@ -55,9 +55,10 @@ var ahConfig = {
 		  header: '<input id="ahselectall" type="checkbox">' },
 		{ key: 'status', label: 'Status', width: '75px', align: 'center',
 		  render: function (row) { return ahStatusCell(row); } },
-		// Name is the action's own name (the Deploy Action screen's field);
-		// the API serves it reserved (null) until that screen lands, so the
-		// cell shows an em dash like the other no-data cells.
+		// Name is the action's own name (the Deploy Action screen's field,
+		// carried in the enqueuing command's DATA); deploys enqueued
+		// without a name serve null, so the cell shows an em dash like
+		// the other no-data cells.
 		{ key: 'name', label: 'Name',
 		  render: function (row) { return row.name ? LuminumTable.escapeHTML(row.name) : '&mdash;'; } },
 		{ key: 'package', label: 'Package' },
