@@ -182,15 +182,15 @@ function removeLetters(str) {
 
 			<div style="float: left; margin-top: 15px; margin-bottom: 10px; margin-left: 10px; font-weight: bold; color: #444;">
 				<div style="margin-left: 60px;">
-					Content Categories: <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Allows for the creation of categories specific to this content set, allowing linked content to be assigned to a category</span></div>
+					Content Categories <div class="tooltip"><img src="/icons/tooltip.png" style="width: 15px; height: 15px; opacity: 0.33; vertical-align: top;"> <span class="tooltiptext">Allows for the creation of categories specific to this content set, allowing linked content to be assigned to a category</span></div>
 					<br>
+					<div style="font-weight: normal; color: #444; margin-top: 10px;">
+						New Category: <input id="newcat" type="text" style="width: 350px;" maxlength="128"> <button id="addcat" class="formgo" style="height: 33px; vertical-align: middle; padding-left: 10px; padding-right: 10px; padding-bottom: 0; padding-top: 0; margin-bottom: 3px; margin-left: 5px;">Add</button>
+					</div>
 					<select id="cscats" size="12" style="width: 550px; border-radius: 8px; margin-top: 10px;"></select>
-				</div>
-
-				<div style="text-align: left; margin-top: 10px; margin-left: 60px; font-weight: normal; color: #444;">
-					<button id="rmselcat" class="formgo" style="margin-right: 5px; margin-bottom: 10px;" disabled="disabled">Remove Selected</button> <button id="rmallcat" class="formgo" style="margin-bottom: 10px;" disabled="disabled">Remove All</button>
-					<br>
-					New Category: <input id="newcat" type="text" style="width: 350px;" maxlength="128"> <button id="addcat" class="formgo" style="height: 33px; vertical-align: middle; padding-left: 10px; padding-right: 10px; padding-bottom: 0; padding-top: 0; margin-bottom: 3px; margin-left: 5px;">Add</button>
+					<div style="width: 550px; text-align: right; margin-top: 10px; font-weight: normal; color: #444;">
+						<button id="rmselcat" class="formgo" style="margin-right: 5px;" disabled="disabled">Remove Selected</button> <button id="rmallcat" class="formgo" style="margin-right: 0;" disabled="disabled">Remove All</button>
+					</div>
 				</div>
 
 			</div>
