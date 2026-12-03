@@ -611,11 +611,11 @@ if (pkgDeleteBtn) {
 					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="lpkgcmd" name="lscript" style="width: 400px;" value="/bin/sh ./" disabled="disabled">
 					</div>
-					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px; overflow: hidden;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; padding-bottom: 40px; overflow: hidden;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
-						<select id="lfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Linux')"></select>
-						<div style="margin-top: 10px;">
+						<select id="lfiles" size="8" style="width: 225px; height: 138px; box-sizing: border-box; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Linux')"></select>
+						<div style="margin-top: 10px; width: 225px; text-align: center;">
 						<button type="button" class="formgo" id="lfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Linux')">Add File</button> <button type="button" class="formgo" id="lremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Linux')">Remove All</button>
 						</div>
 						</div>
@@ -639,11 +639,11 @@ if (pkgDeleteBtn) {
 					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="mpkgcmd" name="mscript" style="width: 400px;" value="/bin/sh ./" disabled="disabled">
 					</div>
-					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px; overflow: hidden;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; padding-bottom: 40px; overflow: hidden;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
-						<select id="mfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Mac')"></select>
-						<div style="margin-top: 10px;">
+						<select id="mfiles" size="8" style="width: 225px; height: 138px; box-sizing: border-box; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Mac')"></select>
+						<div style="margin-top: 10px; width: 225px; text-align: center;">
 						<button type="button" class="formgo" id="mfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Mac')">Add File</button> <button type="button" class="formgo" id="mremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Mac')">Remove All</button>
 						</div>
 						</div>
@@ -667,11 +667,11 @@ if (pkgDeleteBtn) {
 					<div style="width: 500px; margin: 0 auto; padding-top: 20px;">
 					Command: <input type="text" id="wpkgcmd" name="wscript" style="width: 400px;" value="cmd.exe .\" disabled="disabled">
 					</div>
-					<div style="width: 500px; margin: 0 auto; padding-top: 20px; margin-bottom: 20px; padding-bottom: 40px; overflow: hidden;">
+					<div style="width: 500px; margin: 0 auto; padding-top: 20px; padding-bottom: 40px; overflow: hidden;">
 						<div style="float: left; margin-right: 50px;">
 						Files:<br>
-						<select id="wfiles" size="8" style="width: 225px; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Windows')"></select>
-						<div style="margin-top: 10px;">
+						<select id="wfiles" size="8" style="width: 225px; height: 138px; box-sizing: border-box; border-radius: 6px;" disabled="disabled" onchange="pkgFileSelected('Windows')"></select>
+						<div style="margin-top: 10px; width: 225px; text-align: center;">
 						<button type="button" class="formgo" id="wfadd" style="margin-right: 5px;" disabled="disabled" onclick="pkgFileAdd('Windows')">Add File</button> <button type="button" class="formgo" id="wremoveall" disabled="disabled" onclick="pkgFileRemoveAll('Windows')">Remove All</button>
 						</div>
 						</div>
@@ -953,8 +953,6 @@ function renderPackageFiles(osel) {
 		sel.appendChild(opt);
 		});
 	document.getElementById(els.size).innerHTML = formatBytes(total, 1);
-	document.getElementById(els.remove).disabled = pkgFiles[osel].length === 0;
-	document.getElementById(els.download).disabled = pkgFiles[osel].length === 0;
 	document.getElementById(els.removeall).disabled = pkgFiles[osel].length === 0;
 	// Restore the previous selection when it still exists.
 	if (prev !== '' && sel.querySelector('option[value="' + prev + '"]')) { sel.value = prev; }
@@ -973,6 +971,11 @@ function pkgFileSelected(osel) {
 	else {
 		document.getElementById(els.selinfo).textContent = '—';
 		}
+	// Remove and Download act on the selected entry, so they stay
+	// disabled until the select actually carries a selection (an
+	// empty list or a cleared selection).
+	document.getElementById(els.remove).disabled = (sel.value === '');
+	document.getElementById(els.download).disabled = (sel.value === '');
 	}
 
 function pkgFileRemove(osel) {
