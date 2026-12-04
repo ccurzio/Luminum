@@ -585,6 +585,16 @@ CREATE TABLE IF NOT EXISTS `GROUPS` (
 --
 -- Table structure for table `STATUS`
 --
+-- Endpoint setup validation (protocol 2, 8.3, 8.4): the server validates that
+-- a registered endpoint is set up completely and properly. CERTOK records
+-- whether the server issued the endpoint's TLS certificate at registration
+-- (Luminum::Cert::sign_client_csr succeeded). IPORTOK and PPORTOK record
+-- whether the server can reach the endpoint on its two inbound ports (10704
+-- data, 10464 P2P peer) - the ports the server dials it on - which the
+-- broker probes (Luminum::Probe) on every check-in. When any of the three is
+-- 0 the endpoint is not fully set up, so CSTATE is 'WARN' (yellow in the
+-- console's Endpoint Status); all three 1 keeps it 'OK' (green).
+--
 
 CREATE TABLE IF NOT EXISTS `STATUS` (
   `ID` int(20) NOT NULL,
@@ -600,6 +610,9 @@ CREATE TABLE IF NOT EXISTS `STATUS` (
   `LASTSEEN` datetime DEFAULT NULL,
   `MISSING` tinyint(1) DEFAULT 0,
   `P2P` tinyint(1) DEFAULT 0,
+  `CERTOK` tinyint(1) NOT NULL DEFAULT 0,
+  `IPORTOK` tinyint(1) NOT NULL DEFAULT 0,
+  `PPORTOK` tinyint(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (`ID`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 

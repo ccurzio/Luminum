@@ -35,6 +35,7 @@ use lib "$Bin/lib";
 use Luminum::Protocol;
 use Luminum::MQTT;
 use Luminum::Cert;
+use Luminum::Probe;
 
 our $debug = 0;
 our $writelog = 1;
@@ -913,6 +914,10 @@ sub routemessage {
 				sendresponse($cs,$env,"ERR","ISSUANCE_FAILED",undef);
 				return;
 				}
+			# Endpoint setup validation: the re-issue succeeded, so the
+			# endpoint now holds a server-issued certificate (CERTOK). The
+			# port columns are refreshed by the endpoint's next check-in probe.
+			dbconnect("CLIENTS")->do("update STATUS set CERTOK = 1 where ID = $uid");
 			Broker::debugout(0,"Re-issued the client TLS certificate for client ID $uid on $EPADDR");
 			sendresponse($cs,$env,"OK",undef,{ clientcert => encode_base64($res,"") });
 			return;
@@ -1189,14 +1194,23 @@ sub newreg {
 	# CN = luminum-client-{UID}. Issuance failure is not fatal to the
 	# registration - the client retries via certrenew on a later start.
 	my $clientcert;
+	my $certok = 0;
 	if (defined $csr) {
 		my ($sok, $res) = Luminum::Cert::sign_client_csr($csr,$EPID,$sslcert,$sslprvkey,sub { Broker::debugout(2,$_[0]) });
 		if ($sok) {
 			$clientcert = encode_base64($res,"");
+			$certok = 1;
 			Broker::debugout(0,"Issued the client TLS certificate for client ID $EPID");
 			}
 		else { Broker::debugout(2,"Client certificate issuance failed for UID $EPID: $res"); }
 		}
+	# Endpoint setup validation: record whether the server issued the
+	# endpoint's TLS certificate (CERTOK). The port columns (IPORTOK/PPORTOK)
+	# stay at their 0 default until the endpoint's first check-in probes them
+	# - its inbound ports are not listening yet at registration (it binds them
+	# only after it stores the certificate it receives in this response), so a
+	# probe now would always fail.
+	$dbh->do("update STATUS set CERTOK = $certok where ID = $EPID");
 
 	my %resp = (
 		uid => "$EPID",
@@ -1301,6 +1315,23 @@ sub checkin {
 		$sth->execute();
 		Broker::debugout(0,"Received check-in from client on $EPADDR (ID $EPID)");
 		sendresponse($cs,$env,"OK",undef,undef);
+		# Endpoint setup validation (protocol 2, 8.3, 8.4): probe the
+		# endpoint's two inbound ports (10704 data, 10464 P2P peer) and record
+		# the result alongside CERTOK. This bootstrap check-in already runs in
+		# a forked handler child, so the probe runs inline (no second fork) and
+		# after the response is sent, so it never delays the client. CSTATE is
+		# 'OK' only when all three checks pass, else 'WARN' (yellow in the
+		# console's Endpoint Status).
+		if (defined $ipv4 && length $ipv4) {
+			my $certok = 0;
+			my @crow = $dbh->selectrow_array("select CERTOK from STATUS where ID = $EPID");
+			$certok = (defined $crow[0] && $crow[0]) ? 1 : 0;
+			my $iportok = Luminum::Probe::probe_port($ipv4, Luminum::Probe::IPORT, $sslcert, $sslprvkey, sub { Broker::debugout(2,$_[0]) });
+			my $pportok = Luminum::Probe::probe_port($ipv4, Luminum::Probe::PPORT, $sslcert, $sslprvkey, sub { Broker::debugout(2,$_[0]) });
+			my $cstate = ($certok && $iportok && $pportok) ? 'OK' : 'WARN';
+			$dbh->do("update STATUS set IPORTOK = $iportok, PPORTOK = $pportok, CSTATE = '$cstate' where ID = $EPID");
+			Broker::debugout(0,"Check-in setup probe for ID $EPID: cert=$certok iport=$iportok pport=$pportok -> $cstate");
+			}
 		}
 	else {
 		Broker::debugout(2,"Malformed UID in check-in from $EPADDR");

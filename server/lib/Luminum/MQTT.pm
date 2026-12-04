@@ -33,6 +33,7 @@ use IO::Socket::SSL qw(SSL_VERIFY_PEER);
 use Net::MQTT::Simple::SSL;
 use Luminum::Protocol;
 use Luminum::P2P;
+use Luminum::Probe;
 use Luminum::Repo;
 
 # --- Pure helpers -------------------------------------------------------------
@@ -290,7 +291,7 @@ sub _verify_client_msg {
 # (status "offline") only flips CSTATE; a live check-in refreshes the fields
 # and syncs the check-in interval (protocol 7.2).
 sub _on_status {
-	my ($db, $sysdb, $m, $seed, $sid, $topic, $payload, $log) = @_;
+	my ($db, $sysdb, $m, $seed, $sid, $topic, $payload, $log, $ssl, $probe_children) = @_;
 	my ($uid) = $topic =~ m{^luminum/$sid/(\d+)/status$} or do { $log->("status: unparseable topic $topic"); return; };
 	my $env = eval { JSON::PP->new->utf8->decode($payload) };
 	return unless ref($env) eq "HASH";
@@ -316,6 +317,48 @@ sub _on_status {
 			or do { $log->("status: update failed for UID $uid: " . $dbh->errstr); return; };
 		$log->("status: UID $uid OK");
 		_sync_checkin_interval($sysdb, $m, $seed, $sid, $uid, $data, $log);
+		# Endpoint setup validation (protocol 2, 8.3, 8.4): probe the
+		# endpoint's two inbound ports (10704 data, 10464 P2P peer) and record
+		# whether each is reachable, alongside the certificate-creation result
+		# (CERTOK). The probe is a full mutual-TLS handshake (Luminum::Probe),
+		# so it also confirms the endpoint holds a valid server-issued
+		# certificate. It runs in a forked child (reaped like the push
+		# children) so a slow or unreachable port never blocks the tick loop.
+		# CSTATE becomes 'OK' only when all three checks pass, else 'WARN'
+		# (yellow in the console's Endpoint Status). The child's CSTATE write
+		# lands after the 'OK' write above, so it is the final word.
+		if ($ssl && defined $data->{ipv4} && length $data->{ipv4} && ref($probe_children) eq "ARRAY") {
+			my $ip = $data->{ipv4};
+			my $pid = fork();
+			if (!defined $pid) {
+				$log->("status: UID $uid: unable to fork the probe child: $!");
+			}
+			elsif ($pid == 0) {
+				# Child: open a fresh DB handle (the parent's is in use by the
+				# tick loop), probe both ports, and record the result. The
+				# child exits, so the inherited MQTT/DB handles are dropped
+				# without disturbing the parent.
+				my ($certok, $iportok, $pportok) = (0, 0, 0);
+				my $pdbh = eval { _dbconnect(%{$db->{params}}) };
+				if ($pdbh) {
+					my @crow = $pdbh->selectrow_array("select CERTOK from STATUS where ID = ?", undef, $uid);
+					$certok = (defined $crow[0] && $crow[0]) ? 1 : 0;
+					$iportok = Luminum::Probe::probe_port($ip, Luminum::Probe::IPORT, $ssl->{cert}, $ssl->{key}, $log);
+					$pportok = Luminum::Probe::probe_port($ip, Luminum::Probe::PPORT, $ssl->{cert}, $ssl->{key}, $log);
+					my $cstate = ($certok && $iportok && $pportok) ? 'OK' : 'WARN';
+					$pdbh->do("update STATUS set IPORTOK = ?, PPORTOK = ?, CSTATE = ? where ID = ?", undef, $iportok, $pportok, $cstate, $uid);
+					$log->("status: UID $uid setup probe: cert=$certok iport=$iportok pport=$pportok -> $cstate");
+					$pdbh->disconnect();
+				}
+				else {
+					$log->("status: UID $uid: probe child cannot open a database handle: " . ($@ || DBI->errstr));
+				}
+				exit 0;
+			}
+			else {
+				push @$probe_children, $pid;
+			}
+		}
 	}
 }
 
@@ -963,13 +1006,17 @@ sub worker {
 	my $ssl = (defined $a{sslcert} && defined $a{sslprvkey})
 		? { cert => $a{sslcert}, key => $a{sslprvkey}, server_ip => $a{server_ip} }
 		: undef;
+	# Forked endpoint-setup probe children (protocol 2, 8.3, 8.4), reaped
+	# non-blocking in the tick loop so a slow or unreachable port never blocks
+	# it. Declared before the status subscription (whose closure captures it).
+	my @probe_children;
 
 	my $m = Net::MQTT::Simple::SSL->new("$a{host}:$a{port}", { SSL_ca_file => $a{ca}, SSL_verify_mode => SSL_VERIFY_PEER });
 	$m->login($a{user}, $a{secret});
 
 	my $base = "luminum/$a{sid}";
 	$m->subscribe("$base/+/resp",   sub { _on_resp($db, $contentdb, $a{sid}, $_[0], $_[1], $log); });
-	$m->subscribe("$base/+/status", sub { _on_status($db, $sysdb, $m, $a{seed}, $a{sid}, $_[0], $_[1], $log); });
+	$m->subscribe("$base/+/status", sub { _on_status($db, $sysdb, $m, $a{seed}, $a{sid}, $_[0], $_[1], $log, $ssl, \@probe_children); });
 	$m->subscribe("$base/+/events", sub { _on_events($db, $contentdb, $a{sid}, $_[0], $_[1], $log); });
 
 	my $schema_ok = 0;
@@ -1006,6 +1053,13 @@ sub worker {
 				shift @push_children;
 				my $code = ($? >> 8);
 				$log->("p2p: push child $pid exited (status $code)") if $code != 0;
+			}
+			# Reap finished probe children (WNOHANG: a handshake in flight is
+			# not waited for).
+			while (@probe_children) {
+				my $pid = waitpid($probe_children[0], WNOHANG);
+				last unless $pid > 0;
+				shift @probe_children;
 			}
 			if (time() - $last >= ($a{poll_secs} // 1)) {
 				$last = time();

@@ -1313,14 +1313,30 @@ sub migrate_clients_auth {
 # not advertised the capability, and the broker never selects it as a P2P
 # source until it does.
 #
+# CERTOK / IPORTOK / PPORTOK (endpoint setup validation, protocol 2, 8.3,
+# 8.4) were added later: the broker records whether it issued the endpoint's
+# TLS certificate (CERTOK) and whether it can reach the endpoint on its two
+# inbound ports (IPORTOK 10704, PPORTOK 10464), probing the ports on every
+# check-in. Pre-existing rows default to 0 (not yet validated), which is
+# correct - an endpoint that has not checked in since the upgrade has not
+# been probed, so it shows WARN (yellow) until its next check-in validates it.
+#
 sub migrate_clients_status {
 	my ($dbh, $log) = @_;
-	my ($have) = map { $_->[0] }
-		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'STATUS' and COLUMN_NAME = 'P2P'}) || [] };
-	return 1 if defined $have;
-	my $rc = eval { $dbh->do("alter table CLIENTS.STATUS add P2P tinyint(1) NOT NULL DEFAULT 0"); 1 };
-	unless ($rc) { $log->("  CLIENTS.STATUS migration failed for P2P: $@"); return 0; }
-	$log->("  CLIENTS.STATUS: added missing column P2P");
+	my %defs = (
+		P2P     => "P2P tinyint(1) NOT NULL DEFAULT 0",
+		CERTOK  => "CERTOK tinyint(1) NOT NULL DEFAULT 0",
+		IPORTOK => "IPORTOK tinyint(1) NOT NULL DEFAULT 0",
+		PPORTOK => "PPORTOK tinyint(1) NOT NULL DEFAULT 0",
+		);
+	my %have = map { $_->[0] => 1 }
+		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'STATUS'}) || [] };
+	for my $col (sort keys %defs) {
+		next if $have{$col};
+		my $rc = eval { $dbh->do("alter table CLIENTS.STATUS add " . $defs{$col}); 1 };
+		unless ($rc) { $log->("  CLIENTS.STATUS migration failed for $col: $@"); return 0; }
+		$log->("  CLIENTS.STATUS: added missing column $col");
+		}
 	return 1;
 	}
 
