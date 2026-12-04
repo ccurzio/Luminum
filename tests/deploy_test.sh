@@ -3030,10 +3030,13 @@ check "console: expired session row removed" \
 # The user can log back in after a timeout: the login page the bounce lands
 # on carries a CSRF token that the login POST must verify. The token is
 # generated into the anonymous session at render time, so that session must
-# be live when the page is served - the timeout/logout paths rotate the
-# session id (session_regenerate_id) rather than destroy it, because a
-# destroyed session never saves $_SESSION data on shutdown and the first
-# login POST after the bounce would fail the CSRF gate.
+# be live when the page is served - the timeout/logout paths clear the
+# session (session_unset) without destroying or rotating it: a destroyed
+# session never saves $_SESSION data on shutdown (the first login POST after
+# the bounce would fail the CSRF gate), and rotating the id let a racing
+# in-flight request with the old cookie render the login page into the
+# deleted old session, so the sign-in POST carried a token the new session
+# never stored.
 curl -k -s -o "$RUN/relogin-form.html" -b "$RUN/cookies" -c "$RUN/cookies" \
     "https://127.0.0.1:$WPORT/index.php?err=badsession"
 RECSRF=$(grep -o 'name="csrf" value="[0-9a-f]\{64\}"' "$RUN/relogin-form.html" 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n1)
@@ -3044,6 +3047,37 @@ code=$(curl -k -s -o "$RUN/relogin.html" -w '%{http_code}' -b "$RUN/cookies" -c 
 check "console: re-login after timeout succeeds" \
     $([ "$code" = "200" ] && [ "$(dbq "select count(*) from AUTH.SESSION;")" -ge 1 ] \
        && ! grep -q "sign-in request was invalid" "$RUN/relogin.html"; echo $?) "code: $code"
+
+# The timeout re-login RACE: at the deadline there are often two in-flight
+# requests carrying the pre-timeout cookie (the inactivity client's ?logout=1
+# navigation racing a nav-link click, or the same across two tabs). The
+# browser captures the cookie the bounce response sets, but the other request
+# - already en route with the old cookie - is what renders the login page the
+# user ends up seeing. The sign-in POST must therefore succeed when it carries
+# the BOUNCE's cookie plus the token from a login page rendered with the OLD
+# cookie. This is the case that "The sign-in request was invalid" used to hit:
+# when the bounce rotated the session id, the old-cookie login page stored its
+# token in the deleted old session, so the POST (new cookie) carried a token
+# the new session never had. The timeout/logout paths must clear the session
+# (session_unset) WITHOUT rotating the id, so the old and bounce cookies are
+# the same session and the token always matches.
+dbq "update AUTH.SESSION set EXPIRES = now() - interval 1 minute;"
+OLDCOOKIE=$(grep PHPSESSID "$RUN/cookies" | awk '{print $NF}' | tail -n1)
+curl -k -s -o /dev/null -b "$RUN/cookies" -c "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/index.php?view=endpointstatus"   # the bounce (302)
+NEWCOOKIE=$(grep PHPSESSID "$RUN/cookies" | awk '{print $NF}' | tail -n1)
+curl -k -s -o "$RUN/race-form.html" -b "PHPSESSID=$OLDCOOKIE" \
+    "https://127.0.0.1:$WPORT/index.php?err=badsession"        # in-flight old-cookie render
+RACECSRF=$(grep -o 'name="csrf" value="[0-9a-f]\{64\}"' "$RUN/race-form.html" 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n1)
+check "console: race login page (old cookie) carries a CSRF token" $([ -n "$RACECSRF" ]; echo $?)
+code=$(curl -k -s -o "$RUN/race-relogin.html" -w '%{http_code}' \
+    -b "PHPSESSID=$NEWCOOKIE" -c "$RUN/cookies" \
+    --data "username=lumadmin&password=$ADMINPASS&csrf=$RACECSRF" \
+    "https://127.0.0.1:$WPORT/index.php")
+check "console: re-login succeeds when the login page came from the pre-timeout cookie" \
+    $([ "$code" = "200" ] && [ "$(dbq "select count(*) from AUTH.SESSION;")" -ge 1 ] \
+       && ! grep -q "sign-in request was invalid" "$RUN/race-relogin.html"; echo $?) \
+    "code: $code old=$OLDCOOKIE new=$NEWCOOKIE"
 
 # The same for the inactivity client's auto-logout path (?logout=1, what
 # layout/session.js navigates to at the deadline): the first login POST

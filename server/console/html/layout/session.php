@@ -65,12 +65,26 @@ function luminum_session_gate($db) {
 	$check = mysqli_query($db, "select 1 from AUTH.SESSION where SID = '$sid' and EXPIRES > now()");
 	if (!$check || mysqli_num_rows($check) === 0) {
 		mysqli_query($db, "delete from AUTH.SESSION where SID = '$sid'");
-		// Same pattern as the logout branch: rotate the id without
-		// destroying, so the redirected login request starts a clean live
-		// session (no dependence on resuming a destroyed id) and the login
-		// form's CSRF token is persisted.
+		// Clear the session WITHOUT rotating the id (session_unset only -
+		// no session_regenerate_id). The unset keeps the session live so the
+		// login form's CSRF token (generated at render time) is persisted on
+		// shutdown - a destroyed session never saves $_SESSION data, which is
+		// why this path must not destroy. But rotating the id here is what
+		// broke re-login: at the timeout moment there are often two in-flight
+		// requests carrying the old cookie (the inactivity client's ?logout=1
+		// navigation racing a nav-link click, or the same across two tabs).
+		// The one that rotates deletes the old session's data and sends a new
+		// PHPSESSID; the other, already en route, then starts the now-empty old
+		// session, sees no SID, and renders the login page with a FRESH token
+		// into that old session. The browser shows that page but its cookie is
+		// the new id, so the sign-in POST carries a token the new session never
+		// stored and the CSRF gate rejects it ("sign-in request was invalid")
+		// until the login page is reloaded. Keeping the id stable means every
+		// request lands in the session the browser's cookie points at, so the
+		// token is always the one the form posts back. The logged-in session
+		// still gets a fresh id: the login-success path rotates via
+		// session_create_id(), which preserves this token.
 		session_unset();
-		session_regenerate_id(true);
 		header('Location: /index.php?err=badsession');
 		exit;
 	}

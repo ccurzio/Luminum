@@ -16,19 +16,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 	if (isset($_GET['logout']) && $_GET['logout'] == "1" && isset($_SESSION['SID'])) {
 		mysqli_select_db($db, "AUTH") or die( "<h5>Fatal Error</h5>\n\n<p>Unable to access database.\n</p>");
 		mysqli_query($db, "delete from SESSION where ID = (select ID from USERS where USERNAME = '" . $_SESSION['USER'] . "')");
-		// Clear the logged-in state and rotate the session id WITHOUT
-		// destroying the session: the login form rendered below stores its
-		// CSRF token in the session, and a destroyed session never saves
-		// $_SESSION data on shutdown - and a same-request session_start()
-		// after session_destroy() is not reliable across PHP versions - so
-		// destroying here left the first login POST after a logout failing
-		// the CSRF gate (the form's token was never persisted and a
-		// different one is generated at verification). regenerate(true)
-		// deletes the old session's data and sends the fresh id to the
-		// browser, so the old cookie is dead and the token the form
-		// generates is persisted.
+		// Clear the logged-in state WITHOUT destroying or rotating the
+		// session (session_unset only). The unset keeps the session live so
+		// the login form rendered below persists its CSRF token on shutdown -
+		// a destroyed session never saves $_SESSION data, and a same-request
+		// session_start() after session_destroy() is not reliable across PHP
+		// versions, so destroying here left the first login POST after a
+		// logout failing the CSRF gate (the form's token was never persisted
+		// and a different one is generated at verification).
+		//
+		// The id is deliberately NOT rotated (no session_regenerate_id): at
+		// the timeout moment there are often two in-flight requests carrying
+		// the old cookie (this ?logout=1 navigation racing a nav-link click,
+		// or the same across two tabs). Rotating deletes the old session's
+		// data and sends a new PHPSESSID; the other request, already en route,
+		// then starts the now-empty old session, sees no SID, and renders the
+		// login page with a FRESH token into that old session. The browser
+		// shows that page but its cookie is the new id, so the sign-in POST
+		// carries a token the new session never stored and the CSRF gate
+		// rejects it ("sign-in request was invalid") until the login page is
+		// reloaded. Keeping the id stable means every request lands in the
+		// session the browser's cookie points at, so the token is always the
+		// one the form posts back. The logged-in session still gets a fresh
+		// id: the login-success path rotates via session_create_id(), which
+		// preserves this token.
 		session_unset();
-		session_regenerate_id(true);
 		}
 	if (!isset($_SESSION['SID'])) {
 		include ("login.php");

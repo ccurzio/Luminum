@@ -11,9 +11,12 @@
 //     <meta name="csrf-token"> tag layout/header.php emits
 //
 // The token is a 64-hex random value stored in the PHP session: generated
-// on first use, stable for the session's life, destroyed with it (logout
-// and the expired-session gate both destroy the PHP session, so a dead
-// session's token dies with it). Verification is hash_equals (timing-safe).
+// on first use, stable for the session's life, cleared with the logged-in
+// state (logout and the expired-session gate both session_unset() the
+// session - without destroying or rotating it, so the anonymous session the
+// login form renders into stays the one the browser's cookie points at and
+// the token it generates is persisted). Verification is hash_equals
+// (timing-safe).
 // A request carrying no token - or another session's token - is rejected
 // by the endpoint. The login form is covered too: index.php starts the
 // PHP session before rendering the login page, so the anonymous session
