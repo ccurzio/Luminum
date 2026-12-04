@@ -38,6 +38,19 @@ LuminumSession.init({
 	serverNow: <?php echo json_encode(time()); ?>
 });
 </script>
+<script>
+// Browser tab title: "<page header> • Luminum (host)". The base <title>
+// (layout/header.php) is the plain "Luminum (host)"; when the page renders
+// an H1 header, prepend it so the tab names the page. Plain index.php
+// (home) renders no H1, so it keeps the base title.
+(function () {
+	var h1 = document.querySelector("h1");
+	if (h1) {
+		var header = h1.textContent.replace(/\s+/g, " ").trim();
+		if (header !== "") { document.title = header + " • " + document.title; }
+		}
+	})();
+</script>
 
 </body>
 </html>

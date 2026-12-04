@@ -38,6 +38,8 @@ $ienabled = $invinfo["CVAL"];
 <html lang="en">
 <head>
 	<meta charset="UTF-8">
+	<!-- Base tab title; pages that render an H1 header get
+	     "<header> • " prepended by the script in layout/footer.php. -->
 	<title>Luminum (<?php print $hostname; ?>)</title>
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<!-- The session's CSRF token: the console JS (layout/session.js,
