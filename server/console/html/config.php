@@ -47,6 +47,15 @@ else {
 				}
 			}
 		}
+		// Ports tab values. MPORT and DCPORT are SYSTEM.CONFIG rows; IPORT
+		// and PPORT are not - they are fixed in lib/Luminum/P2P.pm (10704/
+		// 10464), so those constants are the fallback when no CONFIG row
+		// exists.
+		$portvals = array("MPORT" => "", "IPORT" => "10704", "PPORT" => "10464", "DCPORT" => "");
+		$pvquery = mysqli_query($db, "select CKEY, CVAL from CONFIG where CKEY in ('MPORT','IPORT','PPORT','DCPORT')");
+		while ($pvrow = mysqli_fetch_assoc($pvquery)) {
+			if ($pvrow["CVAL"] != "") { $portvals[$pvrow["CKEY"]] = $pvrow["CVAL"]; }
+		}
 	?>
 
 	<div class="content">
@@ -61,6 +70,7 @@ else {
 	<div class="module-content" style="padding: 0;">
 		<div class="tabbar tabbarback">
 			<button type="button" class="tabbaritem tabbutton tablink tabbarsel" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'General')">General</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Ports')">Ports</button>
 			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Proxies')">Proxies</button>
 			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Subnets')">Subnets</button>
 			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Bandwidth')">Bandwidth</button>
@@ -101,12 +111,20 @@ else {
 			<hr />
 			<br>
 			<table style="text-align: left; border: 0; margin-left: auto; margin-right: auto;">
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Primary IP Address:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"ipaddr\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"39\" value=\"$netifaces[0]\" onchange=\"formCheck();\" tabindex=\"1\"></td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Web Console Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"wcport\" type=\"text\" style=\"width: 100px; font-size: 15px; padding: 3px; margin-top: 0;\" maxlength=\"5\" value=\"$wcport\" onchange=\"formCheck();\" tabindex=\"7\"></td></tr>\n"; ?>
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Subnet Mask:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"subnetmask\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"39\" value=\"$netifaces[1]\" onchange=\"formCheck();\" tabindex=\"2\"></td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Luminum Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"lport\" type=\"text\" style=\"width: 100px; font-size: 15px; padding: 3px; margin-top: 0;\" value=\"$lport\" onchange=\"formCheck();\" tabindex=\"8\"></td></tr>\n"; ?>
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Default Gateway:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"dgateway\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"39\" value=\"$gateway\" onchange=\"formCheck();\" tabindex=\"3\"></td></tr>\n"; ?>
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Primary DNS Server:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"dnsserver\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"39\" value=\"$dnscfg[1]\" onchange=\"formCheck();\" tabindex=\"4\"></td></tr>\n"; ?>
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Secondary DNS Server:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"dns2server\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"39\" value=\"$dnscfg[2]\" onchange=\"formCheck();\" tabindex=\"5\"></td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Connectivity Test (Primary):</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\"><input id=\"connchk\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"128\" value=\"$netcheck[0]\" onchange=\"formCheck();\" tabindex=\"9\"></td></tr>\n"; ?>
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">DNS Search Suffix:</td><td style=\"color: #444; background-color: transparent; border: 0;\"><input id=\"suffix\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"39\" value=\"$dnscfg[0]\" onchange=\"formCheck();\" tabindex=\"6\"></td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Connectivity Test (Secondary):</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\"><input id=\"sconnchk\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"128\" value=\"$netcheck[1]\" onchange=\"formCheck();\" tabindex=\"10\"></td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Primary IP Address:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"ipaddr\">$netifaces[0]</td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Subnet Mask:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"subnetmask\">$netifaces[1]</td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Default Gateway:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"dgateway\">$gateway</td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Primary DNS Server:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"dnsserver\">$dnscfg[1]</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Connectivity Test (Primary):</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\"><input id=\"connchk\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"128\" value=\"$netcheck[0]\" onchange=\"formCheck();\" tabindex=\"9\"></td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Secondary DNS Server:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"dns2server\">$dnscfg[2]</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Connectivity Test (Secondary):</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\"><input id=\"sconnchk\" type=\"text\" style=\"width: 150px; font-size: 15px; padding: 3px; margin-top: 0; margin-right: 20px;\" maxlength=\"128\" value=\"$netcheck[1]\" onchange=\"formCheck();\" tabindex=\"10\"></td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">DNS Search Suffix:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"suffix\">$dnscfg[0]</td></tr>\n"; ?>
+			</table>
+			<br>
+		</div>
+		<div id="Ports" class="configtab" style="display: none; width: 75%; margin-left: auto; margin-right: auto; text-align: center;">
+			<table style="text-align: left; border: 0; margin-left: auto; margin-right: auto; margin-top: 20px;">
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Web Console Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"wcport\">$wcport</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Control Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"mport\">" . $portvals["MPORT"] . "</td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Luminum Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"lport\">$lport</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Client Data Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"iport\">" . $portvals["IPORT"] . "</td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">File Transfers Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"pport\">" . $portvals["PPORT"] . "</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Direct Connect Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"dcport\">" . $portvals["DCPORT"] . "</td></tr>\n"; ?>
 			</table>
 			<br>
 		</div>
