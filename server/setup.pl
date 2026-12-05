@@ -1146,6 +1146,7 @@ my $perr;
 my $paramsref;
 my $doInstall;
 my $showCertDialog;
+my $showRoleDialog;
 
 my $paramAction = sub {
 	# The pressed button is passed in as the argument; the field values
@@ -1325,6 +1326,16 @@ my $showParamDialog = sub {
 			-onpress	=> $cancelAction,
 			},
 		{
+			-label		=> $backbutton,
+			-value		=> "back",
+			-shortcut	=> $backbsc,
+			-onpress	=> sub {
+				$win->delete('paramdialog');
+				$win->draw();
+				$showRoleDialog->();
+				},
+			},
+		{
 			-label		=> $nextbutton,
 			-value		=> "next",
 			-shortcut	=> $nextbsc,
@@ -1335,7 +1346,7 @@ my $showParamDialog = sub {
 		-x		=> 2,
 		-ipadright	=> 3,
 		-y		=> 18,
-		-selected	=> 1,
+		-selected	=> 2,
 		);
 	$pentry{install_root}->focus();
 	};
@@ -2055,7 +2066,7 @@ my $showConfOrParams = sub {
 # primary server is installable today - choosing a secondary or page
 # server terminates the installer (the functionality is not built yet).
 #
-my $showRoleDialog = sub {
+$showRoleDialog = sub {
 	$changed = 1;
 	my $dlg = $win->add('roledialog', 'Window',
 		-centered	=> 1,
@@ -2072,8 +2083,8 @@ my $showRoleDialog = sub {
 		-x => 2, -y => 1,
 		);
 	$dlg->add('r_prompt', 'Label',
-		-text => "Define the role of this Luminum server installation:",
-		-x => 2, -y => 2,
+		-text => "Select the role of this Luminum Server:",
+		-x => 2, -y => 3,
 		);
 	# -height is mandatory: an auto-height listbox takes ALL remaining
 	# parent rows, so its window would overlap the button row and erase
@@ -2086,7 +2097,7 @@ my $showRoleDialog = sub {
 			page      => "Luminum Page Server",
 			},
 		-selected => 0,
-		-x => 2, -y => 4, -height => 3,
+		-x => 2, -y => 5, -height => 3,
 		);
 	my $rerr = $dlg->add('r_err', 'Label',
 		-text => "", -fg => 'red', -width => -1, -height => 1,
