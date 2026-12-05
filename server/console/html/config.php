@@ -70,11 +70,11 @@ else {
 
 	<div class="module-content" style="padding: 0;">
 		<div class="tabbar tabbarback">
-			<button type="button" class="tabbaritem tabbutton tablink tabbarsel" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'General')">General</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Ports')">Ports</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Proxies')">Proxies</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Subnets')">Subnets</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Bandwidth')">Bandwidth</button>
+			<button type="button" class="tabbaritem tabbutton tablink tabbarsel" style="border-right: 1px solid #07f;" data-tab="General" onclick="switchTab(event, 'General')">General</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Ports" onclick="switchTab(event, 'Ports')">Ports</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Proxies" onclick="switchTab(event, 'Proxies')">Proxies</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Subnets" onclick="switchTab(event, 'Subnets')">Subnets</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Bandwidth" onclick="switchTab(event, 'Bandwidth')">Bandwidth</button>
 		</div>
 		<div id="General" class="configtab" style="width: 75%; margin-left: auto; margin-right: auto; text-align: center;">
 			<table style="border: 0; margin-top: 20px;">
@@ -170,6 +170,13 @@ function resetForm() {
 
 
 function switchTab(evt, configSect) {
+	showConfigTab(configSect, evt.currentTarget);
+	}
+
+// The active tab is remembered in sessionStorage (per browser tab) so the
+// page reload after a PRG save - and a plain refresh - lands back on the
+// tab the operator was working in instead of the first one.
+function showConfigTab(configSect, tabButton) {
 	var i, x, tablinks;
 	x = document.getElementsByClassName("configtab");
 
@@ -178,13 +185,27 @@ function switchTab(evt, configSect) {
 		}
 
 	tablinks = document.getElementsByClassName("tablink");
-	for (i = 0; i < x.length; i++) {
+	for (i = 0; i < tablinks.length; i++) {
 		tablinks[i].className = tablinks[i].className.replace(" tabbarsel", "");
 		}
 
 	document.getElementById(configSect).style.display = "block";
-	evt.currentTarget.className += " tabbarsel";
+	tabButton.className += " tabbarsel";
+	sessionStorage.setItem('configTab', configSect);
 	}
+
+window.addEventListener('DOMContentLoaded', function () {
+	var savedTab = sessionStorage.getItem('configTab');
+	if (savedTab && document.getElementById(savedTab)) {
+		var tablinks = document.getElementsByClassName('tablink');
+		for (var i = 0; i < tablinks.length; i++) {
+			if (tablinks[i].getAttribute('data-tab') === savedTab) {
+				showConfigTab(savedTab, tablinks[i]);
+				break;
+				}
+			}
+		}
+	});
 </script>
 
 <?php include ("layout/footer.php"); ?>

@@ -92,7 +92,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 	if ($utsecs !== null) {
 		mysqli_query($db, "update AUTH.SESSION set EXPIRES = now() + interval $utsecs second where SID = '$psid'");
 	}
-	header('Location: /config.php?view=options&saved=1');
+	// One-shot save confirmation: the flag rides the PHP session instead of
+	// the redirect URL, so the reloaded page has a clean URL and shows the
+	// overlay exactly once - a refresh (or a direct visit) no longer
+	// re-triggers it.
+	$_SESSION['SOPTSSAVED'] = true;
+	header('Location: /config.php?view=options');
 	exit;
 }
 
@@ -169,15 +174,15 @@ else {
 
 	<div class="module-content" style="padding: 0;">
 		<div class="tabbar tabbarback">
-			<button type="button" class="tabbaritem tabbutton tablink tabbarsel" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'General')">General</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Accounts')">Accounts</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Servers')">Servers</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Endpoints')">Endpoints</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Content')">Content</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Logging')">Logging</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Storage')">Storage</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'API')">API</button>
-			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" onclick="switchTab(event, 'Export')">Export</button>
+			<button type="button" class="tabbaritem tabbutton tablink tabbarsel" style="border-right: 1px solid #07f;" data-tab="General" onclick="switchTab(event, 'General')">General</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Accounts" onclick="switchTab(event, 'Accounts')">Accounts</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Servers" onclick="switchTab(event, 'Servers')">Servers</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Endpoints" onclick="switchTab(event, 'Endpoints')">Endpoints</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Content" onclick="switchTab(event, 'Content')">Content</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Logging" onclick="switchTab(event, 'Logging')">Logging</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Storage" onclick="switchTab(event, 'Storage')">Storage</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="API" onclick="switchTab(event, 'API')">API</button>
+			<button type="button" class="tabbaritem tabbutton tablink" style="border-right: 1px solid #07f;" data-tab="Export" onclick="switchTab(event, 'Export')">Export</button>
 		</div>
 
 		<div id="General" class="configtab">
@@ -192,7 +197,14 @@ else {
 				}
 			?>
 			</select></td></tr>
-			<tr><td style="color: #444; background-color: transparent; border: 0; font-weight: normal; padding-left: 30px;"><span id="ctlabel">Confirmation Threshold:</span></td><td style="color: #444; background-color: transparent; border: 0; font-weight: normal;"><input id="actconfclients" name="actconfclients" type="text" style="width: 60px; font-size: 15px; padding: 3px; margin-top: 0;" maxlength="5" value="<?php print $targetconfthreshold; ?>" onchange="formCheck();"> <span id="eplabel">Endpoints</span></td></tr>
+			<?php
+			// While confirmation is disabled the threshold row renders in the
+			// same grayed/disabled state the JS applies on toggle (#777, the
+			// "Upper and Lowercase" disabled gray): a disabled save leaves the
+			// stored threshold untouched, so the field starts cleared.
+			if ($targetconf == "Disabled") { print "<tr><td style=\"background-color: transparent; border: 0; font-weight: normal; padding-left: 30px;\"><span id=\"ctlabel\" style=\"color: #777;\">Confirmation Threshold:</span></td><td style=\"color: #777; background-color: transparent; border: 0; font-weight: normal;\"><input id=\"actconfclients\" name=\"actconfclients\" type=\"text\" style=\"width: 60px; font-size: 15px; padding: 3px; margin-top: 0;\" maxlength=\"5\" value=\"\" disabled=\"disabled\"> <span id=\"eplabel\" style=\"color: #777;\">Endpoints</span></td></tr>\n"; }
+			else { print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: normal; padding-left: 30px;\"><span id=\"ctlabel\">Confirmation Threshold:</span></td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: normal;\"><input id=\"actconfclients\" name=\"actconfclients\" type=\"text\" style=\"width: 60px; font-size: 15px; padding: 3px; margin-top: 0;\" maxlength=\"5\" value=\"" . htmlspecialchars($targetconfthreshold, ENT_QUOTES, 'UTF-8') . "\" onchange=\"formCheck();\"> <span id=\"eplabel\">Endpoints</span></td></tr>\n"; }
+			?>
 			</table>
 		</div>
 
@@ -363,12 +375,21 @@ else {
 		print "['" . str_replace(',', "', '", $errfields) . "'].forEach(function(id) { var el = document.getElementById(id); if (el) { el.classList.add('textError'); } });\n";
 	}
 } ?>
-// The save is a PRG redirect: when the reloaded page carries ?saved=1,
-// confirm it with the forced-focus overlay (OK returns to the form).
+<?php
+// The save is a PRG redirect: the POST handler sets a one-shot session
+// flag, so the reloaded page (clean URL) confirms it with the forced-focus
+// overlay exactly once - a refresh or direct visit renders without it.
 // DOMContentLoaded fires after the footer's layout/session.js has defined
 // LuminumOverlay, so the listener body can use it directly.
+$soptsaved = !empty($_SESSION['SOPTSSAVED']);
+unset($_SESSION['SOPTSSAVED']);
+// The stored threshold a re-enabled field restores (a disabled save leaves
+// it untouched); the documented default when the row is missing.
+$mtrestore = preg_match('/^[0-9]+$/', (string)($targetconfthreshold ?? '')) ? (int)$targetconfthreshold : 250;
+?>
+var SOPTS_SAVED = <?php print $soptsaved ? 'true' : 'false'; ?>;
 window.addEventListener('DOMContentLoaded', function () {
-	if (new URLSearchParams(window.location.search).get('saved') === '1') {
+	if (SOPTS_SAVED) {
 		LuminumOverlay.show({
 			title: 'Server Options',
 			message: 'Configuration saved.',
@@ -536,9 +557,14 @@ function formCheck() {
 		document.getElementById("actconfclients").disabled = false;
 		document.getElementById("ctlabel").style.color = "";
 		document.getElementById("eplabel").style.color = "";
+		// The field is cleared while disabled: restore the stored threshold
+		// so a re-enable does not sit on an empty (invalid) value.
+		if (document.getElementById("actconfclients").value == "") { document.getElementById("actconfclients").value = <?php print $mtrestore; ?>; }
 		}
 	else {
 		document.getElementById("actconfclients").disabled = true;
+		document.getElementById("actconfclients").value = "";
+		document.getElementById("actconfclients").classList.remove('textError');
 		document.getElementById("ctlabel").style.color = "#777";
 		document.getElementById("eplabel").style.color = "#777";
 		}

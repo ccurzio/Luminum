@@ -2849,8 +2849,9 @@ code=$(curl -k -s -D "$RUN/serveropts-post.hdr" -o /dev/null -w '%{http_code}' -
     --data-urlencode "2minwarn=disabled" \
     "https://127.0.0.1:$WPORT/system/serveropts.php")
 check "console: Server Options save redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
-check "console: save redirects with saved=1" \
-    $(grep -qi 'location:.*saved=1' "$RUN/serveropts-post.hdr" 2>/dev/null; echo $?)
+check "console: save redirects to the plain options URL (no saved flag)" \
+    $(grep -qi 'location:.*config.php?view=options' "$RUN/serveropts-post.hdr" 2>/dev/null \
+        && ! grep -qi 'saved=' "$RUN/serveropts-post.hdr" 2>/dev/null; echo $?)
 # Every value must land in SYSTEM.CONFIG.
 for pair in "TARGETCONF:Enabled" "TCONFTHRESHOLD:100" "ENDPOINTCOMM:hybrid" "CHECKININT:10" \
             "MISSINGAFTER:45" "DEFSENSORSET:$CSET_ID" "DEFPKGSET:$CSET_ID" "SENREVS:7" "PKGREVS:0" \
@@ -2872,14 +2873,26 @@ check "session: save re-stamps the deadline from the new UTIMEOUT (30H)" \
 # ...and the page must re-render with the saved values (following the
 # redirect target the browser lands on after the save).
 code=$(curl -k -s -o "$RUN/serveropts2.html" -w '%{http_code}' -b "$RUN/cookies" \
-    "https://127.0.0.1:$WPORT/config.php?view=options&saved=1")
+    "https://127.0.0.1:$WPORT/config.php?view=options")
 check "console: Server Options re-renders after save (200)" $([ "$code" = "200" ]; echo $?) "got: $code"
-# The save confirmation is the forced-focus overlay (shown when the reloaded
-# page carries ?saved=1) with an OK button - not the old green banner.
+# The save confirmation is the forced-focus overlay with an OK button - not
+# the old green banner. It is triggered by the one-shot session flag the
+# POST handler set before the redirect (not a URL parameter): the first
+# load after the save carries it...
 check "console: saved confirmation shows the overlay with an OK button" \
-    $(grep -q "get('saved') === '1'" "$RUN/serveropts2.html" 2>/dev/null \
+    $(grep -q "var SOPTS_SAVED = true;" "$RUN/serveropts2.html" 2>/dev/null \
         && grep -q "'Configuration saved.'" "$RUN/serveropts2.html" 2>/dev/null \
         && grep -q "label: 'OK'" "$RUN/serveropts2.html" 2>/dev/null; echo $?)
+# ...and a refresh (second load, flag consumed) no longer does.
+code=$(curl -k -s -o "$RUN/serveropts3.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/config.php?view=options")
+check "console: a refresh after save no longer carries the saved flag" \
+    $([ "$code" = "200" ] && grep -q "var SOPTS_SAVED = false;" "$RUN/serveropts3.html" 2>/dev/null; echo $?) "got: $code"
+# The active tab is remembered in sessionStorage so the save reload (and a
+# plain refresh) lands back on the tab the operator was working in.
+check "console: the active config tab is remembered across reloads" \
+    $(grep -q "sessionStorage.setItem('configTab'" "$RUN/serveropts2.html" 2>/dev/null \
+        && grep -q 'data-tab="Endpoints"' "$RUN/serveropts2.html" 2>/dev/null; echo $?)
 check "console: the old saved banner is gone" \
     $(! grep -q 'background-color: #e6f4e6' "$RUN/serveropts2.html" 2>/dev/null; echo $?)
 check "console: saved values re-render (email, threshold, check-in)" \
@@ -2986,6 +2999,41 @@ check "console: markup-breaking email rejected" \
     $(grep -qi 'location:.*err=adminemail' "$RUN/serveropts-xss.hdr" 2>/dev/null; echo $?)
 check "database: markup-breaking email not stored" \
     $([ "$(dbq "select EMAIL from AUTH.USERS where USERNAME = 'lumadmin';")" = "$before" ]; echo $?)
+# Disabling the minimum action target confirmation: the disabled threshold
+# field is not submitted, so the stored threshold must stay untouched, and
+# the reloaded page renders the threshold row grayed (#777), cleared, and
+# disabled - the same state the JS applies on toggle.
+code=$(curl -k -s -D "$RUN/serveropts-dis.hdr" -o /dev/null -w '%{http_code}' -b "$RUN/cookies" \
+    --data-urlencode "csrf=$CSRF" \
+    --data-urlencode "adminemail=ops@example.com" \
+    --data-urlencode "minactconf=disabled" \
+    --data-urlencode "commproto=mqtt" \
+    --data-urlencode "checkinint=10" \
+    --data-urlencode "missingafter=45" \
+    --data-urlencode "sensorset=$CSET_ID" \
+    --data-urlencode "packageset=$CSET_ID" \
+    --data-urlencode "sensorhist=Enabled" \
+    --data-urlencode "srevcnt=7" \
+    --data-urlencode "packagehist=Disabled" \
+    --data-urlencode "passlen=12" \
+    --data-urlencode "complexpass=enabled" \
+    --data-urlencode "pwdcase=on" \
+    --data-urlencode "passkeys=Enabled" \
+    --data-urlencode "2fa=Required" \
+    --data-urlencode "inactiveint=30" \
+    --data-urlencode "inttype=hour" \
+    --data-urlencode "2minwarn=disabled" \
+    "https://127.0.0.1:$WPORT/system/serveropts.php")
+check "console: save with confirmation disabled redirects (302)" $([ "$code" = "302" ]; echo $?) "got: $code"
+check "database: disabling confirmation leaves the stored threshold untouched" \
+    $([ "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY = 'TCONFTHRESHOLD';")" = "100" ]; echo $?)
+code=$(curl -k -s -o "$RUN/serveropts-dis2.html" -w '%{http_code}' -b "$RUN/cookies" \
+    "https://127.0.0.1:$WPORT/config.php?view=options")
+check "console: the disabled threshold row renders grayed, cleared, and disabled" \
+    $([ "$code" = "200" ] \
+        && grep -q 'id="ctlabel" style="color: #777;"' "$RUN/serveropts-dis2.html" 2>/dev/null \
+        && grep -q 'id="eplabel" style="color: #777;"' "$RUN/serveropts-dis2.html" 2>/dev/null \
+        && grep -q 'id="actconfclients" name="actconfclients" type="text" style="width: 60px; font-size: 15px; padding: 3px; margin-top: 0;" maxlength="5" value="" disabled="disabled"' "$RUN/serveropts-dis2.html" 2>/dev/null; echo $?) "got: $code"
 # Restore the seeded UTIMEOUT: the inactivity section below verifies the 15M
 # deadline stamping, and a page load re-stamps the deadline from the value.
 dbq "update SYSTEM.CONFIG set CVAL = '15M' where CKEY = 'UTIMEOUT';"
