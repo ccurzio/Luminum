@@ -646,6 +646,9 @@ sub buildparams {
 	my %p = (
 		install_root => $v{install_root} || $opt{install_root},
 		shost        => $v{shost},
+		# The role gate after the intro only lets a primary server reach
+		# the installer (secondary/page terminate the wizard).
+		srole        => "PRIMARY",
 		laddr        => $v{laddr},
 		lport        => $v{lport} || 10465,
 		dcport       => $v{dcport} || 10550,
@@ -708,6 +711,7 @@ if ($opt{noninteractive}) {
 	my $waddr = $params{waddr} || "0.0.0.0";
 	print "  Install root:  $params{install_root}\n";
 	print "  Server host:   $params{shost}\n";
+	print "  Server role:   Primary\n";
 	print "  Broker:        $params{laddr}:$params{lport}\n";
 	print "  Direct Connect: port $params{dcport}\n";
 	print "  Web console:   $waddr:$params{wport}\n";
@@ -993,6 +997,29 @@ if ($text == 1) {
 	print "\e[?25h";
 	system("clear");
 	print "$mainlabel\n\n";
+
+	# Server role: the first section after the intro. Only the primary
+	# server is installable today - a secondary or page server
+	# terminates the installer (the functionality is not built yet).
+	print "Server Role\n\n";
+	print "Define the role of this Luminum server installation:\n\n";
+	print "[1] Primary Luminum Server\n";
+	print "[2] Secondary Luminum Server\n";
+	print "[3] Luminum Page Server\n\n";
+	my $role = "";
+	while ($role ne "1" && $role ne "2" && $role ne "3") {
+		print "$badoplabel: $role\n\n" if $role ne "";
+		print "(1|2|3) [1]: ";
+		$role = <STDIN>;
+		$role = "" unless defined $role;
+		chomp($role);
+		$role = "1" if $role eq "";
+		}
+	unless ($role eq "1") {
+		print "The " . ($role eq "2" ? "Secondary Luminum Server" : "Luminum Page Server")
+			. " functionality is not yet available. The installer will now terminate.\n\n";
+		exit 0;
+		}
 
 	if (-e "$opt{install_root}/config/broker.conf") {
 		print "$existlabel\n";
@@ -1959,6 +1986,149 @@ $showCertDialog = sub {
 	$cradio->focus();
 	};
 
+# After the role dialog: an existing install offers reconfigure / new
+# config; a fresh install goes straight to the parameter dialog.
+#
+my $showConfOrParams = sub {
+	if (-e "$opt{install_root}/config/broker.conf") {
+		my $confwin = $win->add('confdialog', 'Window',
+			-centered	=> 1,
+			-width		=> 76,
+			-height		=> 16,
+			-bg		=> 'white',
+			-fg		=> 'black',
+			-border		=> 1,
+			-bfg		=> 'black',
+			-bbg		=> 'white',
+			);
+		$confwin->add('conflabel', 'Label',
+			-width	=> -1,
+			-height	=> -1,
+			-fg		=> 'black',
+			-padleft	=> 2,
+			-padright	=> 2,
+			-padtop		=> 1,
+			-text	=> wrap('', '', "$existlabel\n\n  $opt{install_root}/config/broker.conf\n\n$rconflabel"),
+			);
+		my $confbuttons = $confwin->add('confbuttons', 'Buttonbox',
+			-buttons => [ {
+				-label		=> $exitbutton,
+				-value		=> "exit",
+				-shortcut	=> $exitbsc,
+				-onpress	=> $cancelAction,
+				},
+			{
+				-label		=> $newconfbutton,
+				-value		=> "newconf",
+				-shortcut	=> $newconfsc,
+				-onpress	=> sub {
+					$win->delete('confdialog');
+					$win->draw();
+					$showParamDialog->();
+					},
+				},
+			{
+				-label		=> $reconfbutton,
+				-value		=> "reconf",
+				-shortcut	=> $reconfsc,
+				-onpress	=> sub {
+					$win->delete('confdialog');
+					$win->draw();
+					$showParamDialog->();
+					},
+				} ],
+			-fg		=> "black",
+			-buttonalignment=> "right",
+			-x		=> 2,
+			-ipadright	=> 3,
+			-y		=> 12,
+			-selected	=> 2,
+			);
+		$confbuttons->focus();
+		}
+	else {
+		$showParamDialog->();
+		}
+	};
+
+# Server role dialog: the first section after the intro. Only the
+# primary server is installable today - choosing a secondary or page
+# server terminates the installer (the functionality is not built yet).
+#
+my $showRoleDialog = sub {
+	$changed = 1;
+	my $dlg = $win->add('roledialog', 'Window',
+		-centered	=> 1,
+		-width		=> 78,
+		-height	=> 13,
+		-bg		=> 'white',
+		-fg		=> 'black',
+		-border		=> 1,
+		-bfg		=> 'black',
+		-bbg		=> 'white',
+		);
+	$dlg->add('r_title', 'Label',
+		-text => "Server Role", -bold => 1,
+		-x => 2, -y => 1,
+		);
+	$dlg->add('r_prompt', 'Label',
+		-text => "Define the role of this Luminum server installation:",
+		-x => 2, -y => 2,
+		);
+	# -height is mandatory: an auto-height listbox takes ALL remaining
+	# parent rows, so its window would overlap the button row and erase
+	# the buttons whenever the listbox is redrawn (i.e. while focused).
+	my $rradio = $dlg->add('r_radio', 'Radiobuttonbox',
+		-values => ["primary", "secondary", "page"],
+		-labels => {
+			primary   => "Primary Luminum Server",
+			secondary => "Secondary Luminum Server",
+			page      => "Luminum Page Server",
+			},
+		-selected => 0,
+		-x => 2, -y => 4, -height => 3,
+		);
+	my $rerr = $dlg->add('r_err', 'Label',
+		-text => "", -fg => 'red', -width => -1, -height => 1,
+		-x => 2, -y => 8,
+		);
+	my $rnext = sub {
+		my $sel = $rradio->get();
+		unless (defined $sel && $sel ne "") {
+			$rerr->text("Please select a server role.");
+			return;
+		}
+		$win->delete('roledialog');
+		$win->draw();
+		unless ($sel eq "primary") {
+			print "\e[?25h";
+			exit(0);
+		}
+		$showConfOrParams->();
+		};
+	my $buttons = $dlg->add('r_buttons', 'Buttonbox',
+		-buttons => [ {
+			-label		=> $exitbutton,
+			-value		=> "cancel",
+			-shortcut	=> $exitbsc,
+			-onpress	=> $cancelAction,
+			},
+		{
+			-label		=> $nextbutton,
+			-value		=> "next",
+			-shortcut	=> $nextbsc,
+			-onpress	=> $rnext,
+			} ],
+		-fg		=> "black",
+		-buttonalignment => "right",
+		-x		=> 2,
+		-ipadright	=> 3,
+		-y		=> 9,
+		-selected	=> 1,
+		);
+	$rradio->focus();
+	};
+
 $wizard = $win->add('welcdialog','Window',
 	-centered	=> 1,
 	-width		=> 76,
@@ -1994,65 +2164,7 @@ $wizbuttons = $wizard->add('wizbuttons','Buttonbox',
 		-onpress	=> sub {
 			$win->delete('welcdialog');
 			$win->draw();
-			if (-e "$opt{install_root}/config/broker.conf") {
-				my $confwin = $win->add('confdialog', 'Window',
-					-centered	=> 1,
-					-width		=> 76,
-					-height		=> 16,
-					-bg		=> 'white',
-					-fg		=> 'black',
-					-border		=> 1,
-					-bfg		=> 'black',
-					-bbg		=> 'white',
-					);
-				$confwin->add('conflabel', 'Label',
-					-width	=> -1,
-					-height	=> -1,
-					-fg		=> 'black',
-					-padleft	=> 2,
-					-padright	=> 2,
-					-padtop		=> 1,
-					-text	=> wrap('', '', "$existlabel\n\n  $opt{install_root}/config/broker.conf\n\n$rconflabel"),
-					);
-				my $confbuttons = $confwin->add('confbuttons', 'Buttonbox',
-					-buttons => [ {
-						-label		=> $exitbutton,
-						-value		=> "exit",
-						-shortcut	=> $exitbsc,
-						-onpress	=> $cancelAction,
-						},
-					{
-						-label		=> $newconfbutton,
-						-value		=> "newconf",
-						-shortcut	=> $newconfsc,
-						-onpress	=> sub {
-							$win->delete('confdialog');
-							$win->draw();
-							$showParamDialog->();
-							},
-						},
-					{
-						-label		=> $reconfbutton,
-						-value		=> "reconf",
-						-shortcut	=> $reconfsc,
-						-onpress	=> sub {
-							$win->delete('confdialog');
-							$win->draw();
-							$showParamDialog->();
-							},
-						} ],
-					-fg		=> "black",
-					-buttonalignment=> "right",
-					-x		=> 2,
-					-ipadright	=> 3,
-					-y		=> 12,
-					-selected	=> 2,
-					);
-				$confbuttons->focus();
-				}
-			else {
-				$showParamDialog->();
-				}
+			$showRoleDialog->();
 			},
 		} ],
 	-fg		=> "black",

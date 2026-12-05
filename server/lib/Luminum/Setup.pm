@@ -48,6 +48,9 @@ our $VERSION = "0.0.1";
 # Required (unless an existing config is being reused):
 #   shost     server hostname (certificate CN/SAN; must match the name the
 #             clients connect to)
+#   srole     server role: PRIMARY (default), SECONDARY, or PAGE. The
+#             wizard only offers to continue for a primary server;
+#             PRIMARY seeds the PRIMARY row with the server's hostname.
 #   laddr     broker listener address
 #   lport     broker listener port (default 10465)
 # Optional:
@@ -110,6 +113,7 @@ sub run {
 
 	# --- Validate parameters ------------------------------------------------
 	my $shost = $o{shost};
+	my $srole = $o{srole} || "PRIMARY";
 	my $laddr = $o{laddr};
 	my $lport = $o{lport} || 10465;
 	my $waddr = $o{waddr} || "0.0.0.0";
@@ -136,6 +140,7 @@ sub run {
 	my $dcport = $o{dcport} || 10550;
 
 	unless (defined $shost && $shost ne "") { return $fail->("shost is required"); }
+	unless ($srole =~ /^(PRIMARY|SECONDARY|PAGE)$/) { return $fail->("invalid srole: $srole"); }
 	unless (defined $laddr && $laddr ne "") { return $fail->("laddr is required"); }
 	unless ($lport =~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/) {
 		return $fail->("invalid lport: $lport");
@@ -527,6 +532,7 @@ EOF
 		SID         => $sid,
 		SKEY        => $skey,
 		SHOST       => $shost,
+		SROLE       => $srole,
 		LADDR       => $laddr,
 		LPORT       => "$lport",
 		MADDR       => $laddr,
@@ -556,6 +562,9 @@ EOF
 		# target this path, so it must track the generated mosquitto.conf.
 		MQTTPIDFILE => $mosqpid,
 		);
+	# The primary server's hostname: the anchor a secondary or page
+	# server will point at. Only a primary install seeds it.
+	$rows{PRIMARY} = $shost if $srole eq "PRIMARY";
 	# The admin email is not a SYSTEM.CONFIG row; it is stored on the
 	# lumadmin account itself (AUTH.USERS.EMAIL) by seed_admin_user.
 	# Default-only rows: seeded on first install (ENDPOINTCOMM = mqtt,

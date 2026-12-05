@@ -4,7 +4,8 @@
 # default-only SYSTEM.CONFIG rows (ENDPOINTCOMM, MISSINGAFTER,
 # CMDTIMEOUT, DEPLTIMEOUT, CHECKININT, TARGETCONF, TCONFTHRESHOLD, 2FA,
 # MINPASS, COMPLEXPASS, UTIMEOUT, UTIMEOUTWARN, SENREVS, PKGREVS,
-# INVESTIGATE, P2PENABLED, PNETCHECK, SNETCHECK) and the schema's
+# INVESTIGATE, P2PENABLED, PNETCHECK, SNETCHECK), the server role rows
+# (SROLE = PRIMARY, PRIMARY = the server hostname), and the schema's
 # default row (PASSKEYS):
 #   1. fresh install: ENDPOINTCOMM is seeded to "mqtt", MISSINGAFTER to
 #      "90" (days), CMDTIMEOUT to "120" (s), DEPLTIMEOUT to "3600" (s),
@@ -15,6 +16,7 @@
 #      INVESTIGATE to "Enabled", P2PENABLED to "Enabled",
 #      PNETCHECK to "nl-ams-as3333-3.anchors.atlas.ripe.net",
 #      SNETCHECK to "de-fra-as203329.anchors.atlas.ripe.net",
+#      SROLE to "PRIMARY", PRIMARY to the server hostname,
 #      PASSKEYS to "Disabled" (schema.sql)
 #   2. values later changed "in the console" (simulated with direct
 #      UPDATEs) survive a re-run of the installer - the defaults must
@@ -157,7 +159,12 @@ sub q1 {
 # 1. fresh install -> the defaults are seeded
 my ($rc, $o) = run_setup("$tmp/root1", "lumdef1");
 check("fresh install: install succeeds", $rc == 0, $o);
-my $val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'ENDPOINTCOMM'");
+my $val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'SROLE'");
+check("fresh install: SROLE seeded to 'PRIMARY'", $val eq "PRIMARY", "val=[$val]");
+$val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'PRIMARY'");
+check("fresh install: PRIMARY seeded to the server hostname",
+    $val eq "configdefaults.test", "val=[$val]");
+$val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'ENDPOINTCOMM'");
 check("fresh install: ENDPOINTCOMM seeded to 'mqtt'", $val eq "mqtt", "val=[$val]");
 $val = q1("select CVAL from SYSTEM.CONFIG where CKEY = 'MISSINGAFTER'");
 check("fresh install: MISSINGAFTER seeded to '90' (days)", $val eq "90", "val=[$val]");
