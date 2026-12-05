@@ -222,6 +222,11 @@ check "MQTT worker is a child of the broker" $([ "$wp_parent" = "$BROKER_PID" ];
 # --- supply them); the SKEY + trust anchors come from the generated file.
 SKEY=$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='SKEY';")
 check "installer generated an SKEY" $([ -n "$SKEY" ]; echo $?)
+# The client's inbound ports (docs/p2p.md 2) are fixed protocol values the
+# installer seeds into SYSTEM.CONFIG; the broker and worker read them from
+# there (no hard-coded fallback), so a fresh install must carry both rows.
+check "installer seeded the client inbound ports (IPORT/PPORT)" \
+    $([ "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='IPORT';")" = "10704" ] && [ "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='PPORT';")" = "10464" ]; echo $?)
 PERL5LIB="$PERL_LIBS" perl "$ROOT/mkprovision.pl" --out "$RUN/config.ini" > "$RUN/mkprov.log" 2>&1
 check "mkprovision.pl generated config.ini" $([ -s "$RUN/config.ini" ]; echo $?) "see $RUN/mkprov.log"
 # The CLI configuration tool is installed alongside the other operator tools
@@ -233,19 +238,38 @@ PERL5LIB="$PERL_LIBS" perl "$ROOT/luminum-config.pl" get MISSINGAFTER > "$RUN/lu
 check "luminum-config.pl reads the installed config" $([ "$(cat "$RUN/lumcfg.log")" = "MISSINGAFTER = 90" ]; echo $?) "see $RUN/lumcfg.log"
 PERL5LIB="$PERL_LIBS" perl "$ROOT/luminum-config.pl" set USERLOGGING=Enabled > "$RUN/lumcfg2.log" 2>&1
 check "luminum-config.pl set persists to SYSTEM.CONFIG" $([ "$(cat "$RUN/lumcfg2.log")" = "set USERLOGGING = Enabled" ] && [ "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='USERLOGGING';")" = "Enabled" ]; echo $?) "see $RUN/lumcfg2.log"
-python3 - "$RUN/config.ini" "$SKEY" "$LPORT" <<'EOF'
+# The generated file must carry the server's full port map (protocol 2) and
+# the check-in interval (protocol 7.2) exactly as installed.
+python3 - "$RUN/config.ini" "$SKEY" "$LPORT" \
+    "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='MPORT';")" \
+    "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='IPORT';")" \
+    "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='PPORT';")" \
+    "$(dbq "select CVAL from SYSTEM.CONFIG where CKEY='DCPORT';")" \
+    "$(( $(dbq "select CVAL from SYSTEM.CONFIG where CKEY='CHECKININT';") * 60 ))" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["server"]["key"] == sys.argv[2], "SKEY mismatch in generated file"
 assert d["server"]["port"] == int(sys.argv[3]), "port mismatch in generated file"
+p = d["ports"]
+assert p["mport"] == int(sys.argv[4]), "mport mismatch in generated file"
+assert p["lport"] == int(sys.argv[3]), "lport mismatch in generated file"
+assert p["iport"] == int(sys.argv[5]), "iport mismatch in generated file"
+assert p["pport"] == int(sys.argv[6]), "pport mismatch in generated file"
+assert p["dcport"] == int(sys.argv[7]), "dcport mismatch in generated file"
+assert d["checkin_secs"] == int(sys.argv[8]), "checkin_secs mismatch in generated file"
 assert "BEGIN CERTIFICATE" in d["certificates"]["server"], "server cert missing"
 assert "BEGIN CERTIFICATE" in d["certificates"]["signing"], "signing cert missing"
 EOF
-check "config.ini carries the SKEY, port, and both certificates" $?
+check "config.ini carries the SKEY, port map, check-in interval, and both certificates" $?
 LUMINUM_HOME="$HOME_TEST" "$CLIENT_BIN" --import "$RUN/config.ini" > "$RUN/import.log" 2>&1
 check "client imported config.ini" $([ $? -eq 0 ]; echo $?) "see $RUN/import.log"
 check "imported SHOST matches the server" $([ "$(cfgval SHOST)" = "$SHOST" ]; echo $?)
 check "imported SVRKEY matches the SKEY" $([ "$(cfgval SVRKEY)" = "$SKEY" ]; echo $?)
+check "imported MPORT matches the server" $([ "$(cfgval MPORT)" = "$MPORT" ]; echo $?)
+check "imported IPORT matches the server" $([ "$(cfgval IPORT)" = "10704" ]; echo $?)
+check "imported PPORT matches the server" $([ "$(cfgval PPORT)" = "10464" ]; echo $?)
+check "imported DCPORT matches the server" $([ "$(cfgval DCPORT)" = "10550" ]; echo $?)
+check "imported CHECKIN_SECS is CHECKININT in seconds" $([ "$(cfgval CHECKIN_SECS)" = "300" ]; echo $?) "got: $(cfgval CHECKIN_SECS)"
 check "imported server.crt present" $([ -f "$HOME_TEST/config/server.crt" ]; echo $?)
 check "imported server-signing.crt present" $([ -f "$HOME_TEST/config/server-signing.crt" ]; echo $?)
 
@@ -272,7 +296,13 @@ conn.commit(); conn.close()
 EOF
 
 # --- run the client (registers, then opens the MQTT control channel) ---------
-LUMINUM_HOME="$HOME_TEST" LUMINUM_CHECKIN_SECS=2 "$CLIENT_BIN" -d > "$RUN/client.log" 2>&1 &
+# The import persisted the provisioned interval (CHECKIN_SECS=300), so the
+# client's check-ins report 300s. Set the server to a different interval
+# (1 min = 60s) BEFORE the first check-in so the interval-sync phase below
+# sees a mismatch on the very first check-in (the client's cadence is now
+# 300s, not a fast test override).
+dbq "update SYSTEM.CONFIG set CVAL='1' where CKEY='CHECKININT';"
+LUMINUM_HOME="$HOME_TEST" "$CLIENT_BIN" -d > "$RUN/client.log" 2>&1 &
 CLIENT_PID=$!
 
 # --- registration: a UID is assigned and the client stores the MQTT creds ----
@@ -352,16 +382,16 @@ cstate=$(dbq "select CSTATE from CLIENTS.STATUS where ID=$UID_C;")
 check "STATUS.CSTATE is OK" $([ "$cstate" = "OK" ]; echo $?) "got: $cstate"
 
 # --- check-in interval sync (protocol 7.2) -----------------------------------
-# The client started with LUMINUM_CHECKIN_SECS=2 and no persisted value, so
-# its check-ins report 2s against the server's CHECKININT=5 (300s); the
-# worker must push core/setcheckinint and the client must persist and apply it.
+# The client's check-ins report the provisioned 300s against the server's
+# CHECKININT=1 (60s, set before the client started); the worker must push
+# core/setcheckinint and the client must persist and apply it.
 push_ok=1
 for i in $(seq 1 40); do
     grep -q "pushed setcheckinint" "$BLOG" 2>/dev/null && { push_ok=0; break; }
     sleep 0.5
 done
 check "worker pushed the server check-in interval (setcheckinint)" "$push_ok" "see $BLOG"
-check "client persisted the pushed interval (CHECKIN_SECS=300)" $([ "$(cfgval CHECKIN_SECS)" = "300" ]; echo $?) "got: $(cfgval CHECKIN_SECS)"
+check "client persisted the pushed interval (CHECKIN_SECS=60)" $([ "$(cfgval CHECKIN_SECS)" = "60" ]; echo $?) "got: $(cfgval CHECKIN_SECS)"
 intack_ok=1
 for i in $(seq 1 40); do
     grep -q "resp: UID $UID_C response (core/setcheckinint)" "$BLOG" 2>/dev/null && { intack_ok=0; break; }
@@ -369,22 +399,22 @@ for i in $(seq 1 40); do
 done
 check "client acked the interval push" "$intack_ok" "see $BLOG"
 
-# Admin changes the interval: the worker reads CHECKININT live, so no broker
-# restart is needed. Restart the client - it must start from the persisted
-# 300s (not the 2s env override) and its next check-in must trigger a push of
-# the new value (1 min = 60s).
-dbq "update SYSTEM.CONFIG set CVAL='1' where CKEY='CHECKININT';"
+# Admin changes the interval back: the worker reads CHECKININT live, so no
+# broker restart is needed. Restart the client - it must start from the
+# persisted 60s and its next check-in must trigger a push of the new value
+# (5 min = 300s).
+dbq "update SYSTEM.CONFIG set CVAL='5' where CKEY='CHECKININT';"
 kill "$CLIENT_PID" 2>/dev/null
 wait "$CLIENT_PID" 2>/dev/null
-LUMINUM_HOME="$HOME_TEST" LUMINUM_CHECKIN_SECS=2 "$CLIENT_BIN" -d >> "$RUN/client.log" 2>&1 &
+LUMINUM_HOME="$HOME_TEST" "$CLIENT_BIN" -d >> "$RUN/client.log" 2>&1 &
 CLIENT_PID=$!
 push2_ok=1
 for i in $(seq 1 60); do
-    grep -q "client 300s, server 60s" "$BLOG" 2>/dev/null && { push2_ok=0; break; }
+    grep -q "client 60s, server 300s" "$BLOG" 2>/dev/null && { push2_ok=0; break; }
     sleep 0.5
 done
-check "admin change propagated on the client's next check-in (300s -> 60s)" "$push2_ok" "see $BLOG"
-check "client persisted the changed interval (CHECKIN_SECS=60)" $([ "$(cfgval CHECKIN_SECS)" = "60" ]; echo $?) "got: $(cfgval CHECKIN_SECS)"
+check "admin change propagated on the client's next check-in (60s -> 300s)" "$push2_ok" "see $BLOG"
+check "client persisted the changed interval (CHECKIN_SECS=300)" $([ "$(cfgval CHECKIN_SECS)" = "300" ]; echo $?) "got: $(cfgval CHECKIN_SECS)"
 
 # --- command round trip: outbox -> worker publish -> client -> resp -> ACKED
 QID=$(python3 -c 'import uuid;print(uuid.uuid4())')

@@ -4,14 +4,21 @@
 #
 # Phases:
 #   1. import happy path: a valid config.ini seeds the config DB
-#      (SHOST/SPORT/SVRKEY + a fresh CLPPRV/CLPPUB/FPNT) and writes both
-#      certificates, with the DB secured to 0600
+#      (SHOST/SPORT/SVRKEY + the port map MPORT/IPORT/PPORT/DCPORT and the
+#      check-in interval CHECKIN_SECS + a fresh CLPPRV/CLPPUB/FPNT) and
+#      writes both certificates, with the DB secured to 0600; the success
+#      report is printed without --debug and mirrored to logs/client.log
+#      (byte-identical), and the client exits without starting
 #   2. invalid JSON: must fail before any configuration is written
 #   3. missing/invalid signing certificate: must fail, no config written
 #   4. unsupported version: must fail, no config written
 #   5. non-alphanumeric server key: must fail, no config written
 #   6. existing configuration: the import aborts and leaves the existing
 #      config untouched
+#   7. legacy file (no ports/checkin_secs): still imports, no port keys
+#      stored (backward compatibility)
+#   8. invalid port map (zero port, lport/server.port mismatch): must fail,
+#      no config written
 #
 # Note: LUMINUM_HOME must live on an executable mount (/tmp is noexec).
 # Usage: bash tests/client_provision_test.sh
@@ -72,6 +79,8 @@ def read(p):
 doc = {
     "v": "1.0",
     "server": {"host": host, "port": int(port), "key": key},
+    "ports": {"mport": 8883, "lport": int(port), "iport": 10704, "pport": 10464, "dcport": 10550},
+    "checkin_secs": 300,
     "certificates": {"server": read(scert), "signing": read(gcert)},
 }
 open(out, "w").write(json.dumps(doc, indent=2))
@@ -83,12 +92,18 @@ mkdir -p "$LUMINUM_HOME"
 
 # --- Phase 1: import happy path ------------------------------------------------
 mkprov "$PROV" "prov.test" "10465" "svrkeyprov123" "$CERT" "$SIGNING"
-"$CLIENT" --import "$PROV" > "$LUMINUM_HOME/import.log" 2>&1
+# timeout: a fall-through to client startup would block; fail fast instead.
+timeout 15 "$CLIENT" --import "$PROV" > "$LUMINUM_HOME/import.log" 2>&1
 rc=$?
 check "import: exits 0" $([ "$rc" -eq 0 ]; echo $?) "rc=$rc; see import.log"
 check "import: SHOST stored" $([ "$(cfgval SHOST)" = "prov.test" ]; echo $?)
 check "import: SPORT stored" $([ "$(cfgval SPORT)" = "10465" ]; echo $?)
 check "import: SVRKEY stored" $([ "$(cfgval SVRKEY)" = "svrkeyprov123" ]; echo $?)
+check "import: MPORT stored" $([ "$(cfgval MPORT)" = "8883" ]; echo $?)
+check "import: IPORT stored" $([ "$(cfgval IPORT)" = "10704" ]; echo $?)
+check "import: PPORT stored" $([ "$(cfgval PPORT)" = "10464" ]; echo $?)
+check "import: DCPORT stored" $([ "$(cfgval DCPORT)" = "10550" ]; echo $?)
+check "import: CHECKIN_SECS stored" $([ "$(cfgval CHECKIN_SECS)" = "300" ]; echo $?)
 CLPPRV=$(cfgval CLPPRV)
 check "import: CLPPRV is 44-char base64" $([ ${#CLPPRV} -eq 44 ]; echo $?) "len=${#CLPPRV}"
 FPNT=$(cfgval FPNT)
@@ -101,6 +116,11 @@ check "import: server-signing.crt written from the file" \
     $([ -f "$LUMINUM_HOME/config/server-signing.crt" ] && cmp -s "$SIGNING" "$LUMINUM_HOME/config/server-signing.crt"; echo $?)
 MODE=$(stat -c %a "$LUMINUM_HOME/config/client.conf.db" 2>/dev/null)
 check "import: config DB mode is 0600" $([ "$MODE" = "600" ]; echo $?) "mode=$MODE"
+check "import: success report printed without --debug" \
+    $(grep -q "Luminum Client provisioning imported." "$LUMINUM_HOME/import.log" \
+        && grep -q "Luminum Client configuration complete." "$LUMINUM_HOME/import.log"; echo $?)
+check "import: log output identical to console output" \
+    $(cmp -s "$LUMINUM_HOME/import.log" "$LUMINUM_HOME/logs/client.log"; echo $?)
 
 # --- Phase 2: invalid JSON -----------------------------------------------------
 rm -rf "$LUMINUM_HOME"; mkdir -p "$LUMINUM_HOME"
@@ -109,6 +129,10 @@ echo 'this is not json' > "$LUMINUM_HOME/bad.ini"
 rc=$?
 check "bad json: import fails" $([ "$rc" -ne 0 ]; echo $?) "rc=$rc"
 check "bad json: no config DB written" $([ ! -f "$LUMINUM_HOME/config/client.conf.db" ]; echo $?)
+check "bad json: failure reported without --debug" \
+    $(grep -q "is not valid JSON" "$LUMINUM_HOME/bad.log"; echo $?)
+check "bad json: failure mirrored to client.log" \
+    $(grep -q "is not valid JSON" "$LUMINUM_HOME/logs/client.log" 2>/dev/null; echo $?)
 
 # --- Phase 3: missing signing certificate --------------------------------------
 rm -rf "$LUMINUM_HOME"; mkdir -p "$LUMINUM_HOME"
@@ -156,6 +180,53 @@ rc=$?
 check "existing config: import aborts" $([ "$rc" -ne 0 ]; echo $?) "rc=$rc"
 check "existing config: SHOST unchanged" $([ "$(cfgval SHOST)" = "existing.test" ]; echo $?)
 check "existing config: no SVRKEY overwritten" $([ -z "$(cfgval SVRKEY)" ]; echo $?)
+
+# --- Phase 7: legacy file (no ports/checkin_secs) ------------------------------
+rm -rf "$LUMINUM_HOME"; mkdir -p "$LUMINUM_HOME"
+mkprov "$LUMINUM_HOME/legacy.ini" "prov.test" "10465" "svrkeyprov123" "$CERT" "$SIGNING"
+python3 - "$LUMINUM_HOME/legacy.ini" <<'EOF'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop("ports", None)
+d.pop("checkin_secs", None)
+json.dump(d, open(p, "w"))
+EOF
+timeout 15 "$CLIENT" --import "$LUMINUM_HOME/legacy.ini" > "$LUMINUM_HOME/legacy.log" 2>&1
+rc=$?
+check "legacy file: import succeeds" $([ "$rc" -eq 0 ]; echo $?) "rc=$rc; see legacy.log"
+check "legacy file: SHOST stored" $([ "$(cfgval SHOST)" = "prov.test" ]; echo $?)
+check "legacy file: SPORT stored" $([ "$(cfgval SPORT)" = "10465" ]; echo $?)
+check "legacy file: no MPORT stored" $([ -z "$(cfgval MPORT)" ]; echo $?)
+check "legacy file: no IPORT stored" $([ -z "$(cfgval IPORT)" ]; echo $?)
+check "legacy file: no CHECKIN_SECS stored" $([ -z "$(cfgval CHECKIN_SECS)" ]; echo $?)
+
+# --- Phase 8: invalid port map ---------------------------------------------------
+rm -rf "$LUMINUM_HOME"; mkdir -p "$LUMINUM_HOME"
+mkprov "$LUMINUM_HOME/zerop.ini" "prov.test" "10465" "svrkeyprov123" "$CERT" "$SIGNING"
+python3 - "$LUMINUM_HOME/zerop.ini" <<'EOF'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p)); d["ports"]["mport"] = 0
+json.dump(d, open(p, "w"))
+EOF
+"$CLIENT" --import "$LUMINUM_HOME/zerop.ini" > "$LUMINUM_HOME/zerop.log" 2>&1
+rc=$?
+check "zero port: import fails" $([ "$rc" -ne 0 ]; echo $?) "rc=$rc"
+check "zero port: no config DB written" $([ ! -f "$LUMINUM_HOME/config/client.conf.db" ]; echo $?)
+
+rm -rf "$LUMINUM_HOME"; mkdir -p "$LUMINUM_HOME"
+mkprov "$LUMINUM_HOME/mislp.ini" "prov.test" "10465" "svrkeyprov123" "$CERT" "$SIGNING"
+python3 - "$LUMINUM_HOME/mislp.ini" <<'EOF'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p)); d["ports"]["lport"] = 9999
+json.dump(d, open(p, "w"))
+EOF
+"$CLIENT" --import "$LUMINUM_HOME/mislp.ini" > "$LUMINUM_HOME/mislp.log" 2>&1
+rc=$?
+check "lport mismatch: import fails" $([ "$rc" -ne 0 ]; echo $?) "rc=$rc"
+check "lport mismatch: no config DB written" $([ ! -f "$LUMINUM_HOME/config/client.conf.db" ]; echo $?)
 
 # --- cleanup --------------------------------------------------------------------
 rm -rf "$LUMINUM_HOME" "$CERTDIR"

@@ -49,6 +49,11 @@ my $LPORT;
 my $SKEY;
 my $MADDR;
 my $MPORT = 8883;
+# The client's inbound ports (docs/p2p.md 2): the inbound data channel
+# (IPORT) and the P2P peer channel (PPORT). Seeded by the installer and
+# read from CONFIG below; every client binds these fixed protocol ports.
+my $IPORT;
+my $PPORT;
 my $CMDTIMEOUT = 120;
 my $DEPLTIMEOUT = 3600;
 # Max seconds a single bootstrap connection (TLS handshake + one
@@ -421,9 +426,13 @@ sub startmqtt {
 			dbname => "CLIENTS", dbuser => $dbuser, dbpass => $dbpass, dbsock => $dbsock, dbhost => $dbhost,
 			content_root => "$mgrpath/content",
 			# Seed-path push material (docs/p2p.md 3): the server TLS
-			# certificate/key the push presents on 10704, and the address
-			# recorded in the grant's server source entry.
+			# certificate/key the push presents on the client's inbound
+			# data channel, and the address recorded in the grant's server
+			# source entry.
 			sslcert => $sslcert, sslprvkey => $sslprvkey, server_ip => ($SHOST || $LADDR),
+			# The client's inbound ports (docs/p2p.md 2), read from CONFIG
+			# above: the push dials IPORT, the check-in probe tests both.
+			iport => $IPORT, pport => $PPORT,
 			poll_secs => 1,
 			cmd_timeout => $CMDTIMEOUT, depl_timeout => $DEPLTIMEOUT,
 			passwd_file => $MQTTPASSWD, pid_file => $MQTTPIDFILE,
@@ -487,6 +496,8 @@ sub readconfig {
 			elsif ($row[0] eq "LPORT") { $LPORT = $row[1]; }
 			elsif ($row[0] eq "MADDR") { $MADDR = $row[1]; }
 			elsif ($row[0] eq "MPORT") { $MPORT = $row[1]; }
+			elsif ($row[0] eq "IPORT") { $IPORT = $row[1]; }
+			elsif ($row[0] eq "PPORT") { $PPORT = $row[1]; }
 			elsif ($row[0] eq "CMDTIMEOUT") { $CMDTIMEOUT = $row[1]; }
 			elsif ($row[0] eq "DEPLTIMEOUT") { $DEPLTIMEOUT = $row[1]; }
 			elsif ($row[0] eq "MQTTUSER") { $MQTTUSER = $row[1]; }
@@ -540,6 +551,35 @@ sub readconfig {
 	# MQTT listener (protocol 4.1, 11). Defaults: LADDR / 8883.
 	if (!$MADDR || $MADDR eq "") { $MADDR = $LADDR; }
 	if (!$MPORT || $MPORT !~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/) { $MPORT = 8883; }
+	# The client's inbound ports (docs/p2p.md 2) are fixed protocol
+	# constants seeded by the installer. Unlike MPORT above there is no
+	# fallback: a missing or invalid row means an incomplete install (e.g.
+	# an upgrade that has not re-run the installer) and the broker must
+	# not start.
+	if (!$IPORT || $IPORT eq "") {
+		Broker::debugout(3,"Undefined Client Data Port! (Re-run the installer)");
+		$suerror = 1;
+		stopserver();
+		exit 1;
+		}
+	elsif ($IPORT !~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/) {
+		Broker::debugout(3,"Invalid Client Data Port: $IPORT");
+		$suerror = 1;
+		stopserver();
+		exit 1;
+		}
+	if (!$PPORT || $PPORT eq "") {
+		Broker::debugout(3,"Undefined P2P Peer Port! (Re-run the installer)");
+		$suerror = 1;
+		stopserver();
+		exit 1;
+		}
+	elsif ($PPORT !~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/) {
+		Broker::debugout(3,"Invalid P2P Peer Port: $PPORT");
+		$suerror = 1;
+		stopserver();
+		exit 1;
+		}
 	if (!$CMDTIMEOUT || $CMDTIMEOUT !~ /^[0-9]+$/) { $CMDTIMEOUT = 120; }
 	if (!$DEPLTIMEOUT || $DEPLTIMEOUT !~ /^[0-9]+$/) { $DEPLTIMEOUT = 3600; }
 	if (!$CONNTIMEOUT || $CONNTIMEOUT !~ /^[0-9]+$/) { $CONNTIMEOUT = 30; }
@@ -1326,8 +1366,8 @@ sub checkin {
 			my $certok = 0;
 			my @crow = $dbh->selectrow_array("select CERTOK from STATUS where ID = $EPID");
 			$certok = (defined $crow[0] && $crow[0]) ? 1 : 0;
-			my $iportok = Luminum::Probe::probe_port($ipv4, Luminum::Probe::IPORT, $sslcert, $sslprvkey, sub { Broker::debugout(2,$_[0]) });
-			my $pportok = Luminum::Probe::probe_port($ipv4, Luminum::Probe::PPORT, $sslcert, $sslprvkey, sub { Broker::debugout(2,$_[0]) });
+			my $iportok = Luminum::Probe::probe_port($ipv4, $IPORT, $sslcert, $sslprvkey, sub { Broker::debugout(2,$_[0]) });
+			my $pportok = Luminum::Probe::probe_port($ipv4, $PPORT, $sslcert, $sslprvkey, sub { Broker::debugout(2,$_[0]) });
 			my $cstate = ($certok && $iportok && $pportok) ? 'OK' : 'WARN';
 			$dbh->do("update STATUS set IPORTOK = $iportok, PPORTOK = $pportok, CSTATE = '$cstate' where ID = $EPID");
 			Broker::debugout(0,"Check-in setup probe for ID $EPID: cert=$certok iport=$iportok pport=$pportok -> $cstate");

@@ -9,10 +9,7 @@ else {
 	$hostquery = mysqli_query($db, "select CVAL from CONFIG where CKEY = 'SHOST'");
 	$hostinfo = $hostquery->fetch_assoc();
 	$hostname = $hostinfo["CVAL"];
-	$lpquery = mysqli_query($db, "select CVAL from CONFIG where CKEY = 'LPORT'");
-	$lpinfo = $lpquery->fetch_assoc();
 	$wcport = $_SERVER['SERVER_PORT'];
-	$lport = $lpinfo["CVAL"];
 
 	if (!isset($_GET['view']) || $_GET['view'] == "options"): ?>
 	<?php include ("system/serveropts.php"); ?>
@@ -47,14 +44,18 @@ else {
 				}
 			}
 		}
-		// Ports tab values. MPORT and DCPORT are SYSTEM.CONFIG rows; IPORT
-		// and PPORT are not - they are fixed in lib/Luminum/P2P.pm (10704/
-		// 10464), so those constants are the fallback when no CONFIG row
-		// exists.
-		$portvals = array("MPORT" => "", "IPORT" => "10704", "PPORT" => "10464", "DCPORT" => "");
-		$pvquery = mysqli_query($db, "select CKEY, CVAL from CONFIG where CKEY in ('MPORT','IPORT','PPORT','DCPORT')");
+		// Ports tab values. Every port is a SYSTEM.CONFIG row seeded by the
+		// installer: LPORT/MPORT/DCPORT are settable options, IPORT/PPORT
+		// are the fixed client inbound ports (docs/p2p.md 2). There is no
+		// fallback - a missing row renders as a red marker so an incomplete
+		// install is visible.
+		$portvals = array("MPORT" => "", "LPORT" => "", "IPORT" => "", "PPORT" => "", "DCPORT" => "");
+		$pvquery = mysqli_query($db, "select CKEY, CVAL from CONFIG where CKEY in ('MPORT','LPORT','IPORT','PPORT','DCPORT')");
 		while ($pvrow = mysqli_fetch_assoc($pvquery)) {
 			if ($pvrow["CVAL"] != "") { $portvals[$pvrow["CKEY"]] = $pvrow["CVAL"]; }
+		}
+		foreach ($portvals as $pkey => $pval) {
+			if ($pval == "") { $portvals[$pkey] = "<span style=\"color: red;\">Not configured</span>"; }
 		}
 	?>
 
@@ -123,7 +124,7 @@ else {
 		<div id="Ports" class="configtab" style="display: none; width: 75%; margin-left: auto; margin-right: auto; text-align: center;">
 			<table style="text-align: left; border: 0; margin-left: auto; margin-right: auto; margin-top: 20px;">
 				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Web Console Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"wcport\">$wcport</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Control Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"mport\">" . $portvals["MPORT"] . "</td></tr>\n"; ?>
-				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Luminum Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"lport\">$lport</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Client Data Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"iport\">" . $portvals["IPORT"] . "</td></tr>\n"; ?>
+				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Luminum Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"lport\">" . $portvals["LPORT"] . "</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Client Data Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"iport\">" . $portvals["IPORT"] . "</td></tr>\n"; ?>
 				<?php print "<tr><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">File Transfers Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"pport\">" . $portvals["PPORT"] . "</td><td style=\"color: #444; background-color: transparent; border: 0; font-weight: bold;\">Direct Connect Port:</td><td style=\"color: #444; background-color: transparent; border: 0;\" id=\"dcport\">" . $portvals["DCPORT"] . "</td></tr>\n"; ?>
 			</table>
 			<br>

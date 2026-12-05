@@ -102,9 +102,9 @@ pub struct P2P {
 	pub events_topic: String,
 	// The shared used-token ring.
 	pub ring: TokenRing,
-	// The client's debug flag (carried for the logger and diagnostics).
-	pub debug: bool,
-	// The client's logger: (level, message). The client adapts its own dbout.
+	// The client's logger: (level, message). The client adapts its own dbout,
+	// which reads the client's global debug flag, so debug-level P2P logging
+	// follows the same -d / server-setdebug toggle as the rest of the client.
 	pub log: Arc<dyn Fn(i32, &str) + Send + Sync>,
 	// The tokio runtime handle (the blocking session threads publish reports
 	// through it).
@@ -387,7 +387,7 @@ fn load_tls_material(p: &P2P, what: &str) -> Option<(Vec<rustls::pki_types::Cert
 	let crt_pem = match fs::read(format!("{}/config/client.crt", p.base)) {
 		Ok(x) => x,
 		Err(_) => {
-			p.db(3, &format!("No client TLS certificate on file (config/client.crt); the {} is unavailable until the endpoint is certificated.", what));
+			p.db(2, &format!("No client TLS certificate on file (config/client.crt); the {} is unavailable until the endpoint can generate a client certificate.", what));
 			return None;
 		}
 	};
@@ -696,7 +696,10 @@ fn hex_of(bytes: &[u8]) -> String {
 // response must be signature-verified (the 10704 server), None when the
 // response is authenticated by the mutual-TLS channel identity instead (a
 // 10464 peer, whose key this endpoint does not hold - docs/p2p.md 4.2, 5.3).
-// $srcuid is the source's UID for the progress reports (0 = server).
+// $srcuid is the source's UID for the progress reports (0 = server). $srcip is
+// the source's IP address, logged (debug level only, via p.log) so an operator
+// running with -d / server-setdebug can see which peer is feeding each file and
+// how the download is progressing.
 fn receive_file<R: Read + Write>(
 	p: &P2P,
 	tls: &mut R,
@@ -705,6 +708,7 @@ fn receive_file<R: Read + Write>(
 	file: &GrantFile,
 	verify_resp: Option<&[u8; 32]>,
 	srcuid: u64,
+	srcip: &str,
 	aid: &str,
 ) -> Result<(), String> {
 	// Per-file handshake: the source's p2pfetch response.
@@ -723,6 +727,10 @@ fn receive_file<R: Read + Write>(
 	{
 		return Err(String::from("BAD_GRANT"));
 	}
+
+	// Debug: which peer is feeding this file (the source IP, logged so an
+	// operator running with -d / server-setdebug can track the transfer).
+	p.db(0, &format!("P2P: fetching file {} ({} bytes) from {} (source uid {})", file.fileid, file.size, srcip, srcuid));
 
 	// Stage under Downloads/{token}/{path}.
 	let stage_dir = format!("{}/Downloads/{}", p.base, token);
@@ -747,6 +755,9 @@ fn receive_file<R: Read + Write>(
 				if due {
 					last_report = Instant::now();
 					last_report_pct = pct;
+					// Debug: per-file download progress, with the source IP, at
+					// the same cadence as the MQTT progress report.
+					p.db(0, &format!("P2P: file {} from {}: {}% ({} / {} bytes)", file.fileid, srcip, pct, received, file.size));
 					publish_report(
 						p,
 						serde_json::json!({
@@ -851,7 +862,7 @@ fn run_package_command(p: &P2P, pkgid: u64, command: &str, pkgcmd_secs: u64) -> 
 fn write_action_log(p: &P2P, valid: &ValidGrant, srcuid: u64, command: &str, code: i32, stdout: &str, stderr: &str, timed_out: bool, spawn_err: &str) {
 	let actions_dir = format!("{}/Actions", p.base);
 	if fs::create_dir_all(&actions_dir).is_err() {
-		p.db(1, &format!("Unable to create the Actions directory ({})", actions_dir));
+		p.db(1, &format!("Unable to create the Actions directory (action {}, {})", valid.aid, actions_dir));
 		return;
 	}
 	let path = format!("{}/{}.log", actions_dir, valid.aid);
@@ -885,9 +896,9 @@ fn write_action_log(p: &P2P, valid: &ValidGrant, srcuid: u64, command: &str, cod
 		}
 	}
 	if fs::write(&path, s).is_err() {
-		p.db(1, &format!("Unable to write the action log ({})", path));
+		p.db(1, &format!("Unable to write the action log (action {}, {})", valid.aid, path));
 	} else {
-		p.db(0, &format!("Action log written ({})", path));
+		p.db(0, &format!("Action log written (action {}, {})", valid.aid, path));
 	}
 }
 
@@ -903,7 +914,7 @@ fn run_action(p: &P2P, valid: &ValidGrant, srcuid: u64) -> String {
 			String::from("no package command (files installed only)")
 		}
 		Some(command) => {
-			p.db(0, &format!("Running the package command ({}s timeout): {}", valid.pkgcmd_secs, command));
+			p.db(0, &format!("Running the package command (action {}, {}s timeout): {}", valid.aid, valid.pkgcmd_secs, command));
 			let (code, stdout, stderr, timed_out, spawn_err) = run_package_command(p, valid.pkgid, command, valid.pkgcmd_secs);
 			write_action_log(p, valid, srcuid, command, code, &stdout, &stderr, timed_out, &spawn_err);
 			if !spawn_err.is_empty() {
@@ -928,6 +939,9 @@ fn run_action(p: &P2P, valid: &ValidGrant, srcuid: u64) -> String {
 pub fn handle_data_session(p: &P2P, stream: TcpStream, config: Arc<rustls::ServerConfig>) {
 	stream.set_read_timeout(Some(P2P_IO_TIMEOUT)).ok();
 	stream.set_write_timeout(Some(P2P_IO_TIMEOUT)).ok();
+	// The source's IP (the server, for the seed path), captured before the
+	// stream is moved into the TLS layer; logged (debug only) per file.
+	let srcip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_else(|_| String::from("unknown"));
 	// The TLS handshake (1.2 or 1.3) completes transparently on the first
 	// read/write through the StreamOwned (rustls 0.23 has no blocking acceptor
 	// helper).
@@ -954,7 +968,7 @@ pub fn handle_data_session(p: &P2P, stream: TcpStream, config: Arc<rustls::Serve
 			return;
 		}
 	};
-	p.db(3, &format!("Data channel: grant {} accepted ({} file(s), package {})", valid.token, valid.files.len(), valid.pkgid));
+	p.db(3, &format!("Data channel: grant {} accepted (action {}, {} file(s), package {})", valid.token, valid.aid, valid.files.len(), valid.pkgid));
 
 	// Handshake response: the file sizes, signed by this endpoint.
 	let sizes: Vec<u64> = valid.files.iter().map(|f| f.size).collect();
@@ -971,11 +985,11 @@ pub fn handle_data_session(p: &P2P, stream: TcpStream, config: Arc<rustls::Serve
 		let mut req = new_envelope("client", &p.uid, "core", "p2pfetch", "OK", Some(serde_json::json!({ "token": valid.token, "fileid": file.fileid })));
 		sign_envelope(&mut req, &p.seed);
 		if frame_write(&mut tls, &req).is_err() {
-			fail_session(p, &mut tls, &valid.token, valid.pkgid, "STREAM_ERROR");
+			fail_session(p, &mut tls, &valid.token, valid.pkgid, &valid.aid, "STREAM_ERROR");
 			return;
 		}
-		if let Err(code) = receive_file(p, &mut tls, &valid.token, valid.pkgid, file, Some(&p.srvpub), 0, &valid.aid) {
-			fail_session(p, &mut tls, &valid.token, valid.pkgid, &code);
+		if let Err(code) = receive_file(p, &mut tls, &valid.token, valid.pkgid, file, Some(&p.srvpub), 0, &srcip, &valid.aid) {
+			fail_session(p, &mut tls, &valid.token, valid.pkgid, &valid.aid, &code);
 			return;
 		}
 	}
@@ -993,21 +1007,21 @@ pub fn handle_data_session(p: &P2P, stream: TcpStream, config: Arc<rustls::Serve
 	// The staging tree is per token; the files are installed now, remove it.
 	let stage_dir = format!("{}/Downloads/{}", p.base, &valid.token);
 	fs::remove_dir_all(&stage_dir).ok();
-	p.db(0, &format!("Data channel: package {} received ({} file(s), grant {})", valid.pkgid, valid.files.len(), valid.token));
+	p.db(0, &format!("Data channel: package {} received (action {}, {} file(s), grant {})", valid.pkgid, valid.aid, valid.files.len(), valid.token));
 	// Run the package's package command (if any) and write the per-action log
 	// (docs/p2p.md 5.1). The transfer is already reported complete (the files
 	// are installed and the requester is now a holder); the package command is
 	// a separate step bounded by the completion timeout.
 	let outcome = run_action(p, &valid, 0);
-	p.db(0, &format!("Data channel: package {} install: {}", valid.pkgid, outcome));
+	p.db(0, &format!("Data channel: package {} install (action {}): {}", valid.pkgid, valid.aid, outcome));
 }
 
 // Fail the session: answer the source's ERR, clean the per-token staging tree,
 // report p2p_fetch_fail (terminal, out-queue backed), and consume the token (a
 // failed walk consumes the grant, docs/p2p.md 7.2; a re-pushed grant with the
 // same token is refused on this endpoint).
-fn fail_session(p: &P2P, tls: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>, token: &str, pkgid: u64, err: &str) {
-	p.db(1, &format!("Data channel: session failed ({}); reporting p2p_fetch_fail", err));
+fn fail_session(p: &P2P, tls: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>, token: &str, pkgid: u64, aid: &str, err: &str) {
+	p.db(1, &format!("Data channel: session failed (action {}, {}); reporting p2p_fetch_fail", aid, err));
 	let mut resp = new_envelope("client", &p.uid, "core", "p2pfetch", "ERR", Some(serde_json::json!({ "token": token })));
 	resp.err = Some(err.to_string());
 	sign_envelope(&mut resp, &p.seed);
@@ -1265,7 +1279,7 @@ fn fetch_from_source(
 		if frame_write(&mut tls, &req).is_err() {
 			return Err(String::from("STREAM_ERROR"));
 		}
-		if let Err(code) = receive_file(p, &mut tls, &valid.token, valid.pkgid, file, None, expected_uid.parse::<u64>().unwrap_or(0), &valid.aid) {
+		if let Err(code) = receive_file(p, &mut tls, &valid.token, valid.pkgid, file, None, expected_uid.parse::<u64>().unwrap_or(0), src_ip, &valid.aid) {
 			return Err(code);
 		}
 	}
@@ -1298,7 +1312,7 @@ fn p2p_fetch_walk(p: &P2P, grant: &Envelope, valid: &ValidGrant) {
 		let src_uid = src.get("uid").and_then(|v| v.as_u64()).unwrap_or(0);
 		let src_ip = src.get("ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
 		let src_port = src.get("port").and_then(|v| v.as_u64()).unwrap_or(P2P_PEER_PORT as u64) as u16;
-		p.db(3, &format!("P2P: fetching from peer source UID {} at {}:{}", src_uid, src_ip, src_port));
+		p.db(3, &format!("P2P: fetching (action {}) from peer source UID {} at {}:{}", valid.aid, src_uid, src_ip, src_port));
 		match fetch_from_source(p, &client_cfg, &src_ip, src_port, &format!("{}", src_uid), grant, valid) {
 			Ok(()) => {
 				// Success: report the outcome and consume the token.
@@ -1313,15 +1327,15 @@ fn p2p_fetch_walk(p: &P2P, grant: &Envelope, valid: &ValidGrant) {
 				token_consume(&p.ring, &valid.token);
 				let stage_dir = format!("{}/Downloads/{}", p.base, &valid.token);
 				fs::remove_dir_all(&stage_dir).ok();
-				p.db(0, &format!("P2P: package {} received from peer UID {} ({} file(s), grant {})", valid.pkgid, src_uid, valid.files.len(), valid.token));
+				p.db(0, &format!("P2P: package {} received from peer UID {} (action {}, {} file(s), grant {})", valid.pkgid, src_uid, valid.aid, valid.files.len(), valid.token));
 				// Run the package's package command (if any) and write the
 				// per-action log (docs/p2p.md 5.1), as in the seed path.
 				let outcome = run_action(p, valid, src_uid);
-				p.db(0, &format!("P2P: package {} install: {}", valid.pkgid, outcome));
+				p.db(0, &format!("P2P: package {} install (action {}): {}", valid.pkgid, valid.aid, outcome));
 				return;
 			}
 			Err(err) => {
-				p.db(1, &format!("P2P: source UID {} failed ({}); trying the next source", src_uid, err));
+				p.db(1, &format!("P2P: source UID {} failed (action {}, {}); trying the next source", src_uid, valid.aid, err));
 				last_err = err;
 				// Discard this source's staged data before the next attempt.
 				let stage_dir = format!("{}/Downloads/{}", p.base, &valid.token);
@@ -1344,7 +1358,7 @@ fn p2p_fetch_walk(p: &P2P, grant: &Envelope, valid: &ValidGrant) {
 	token_consume(&p.ring, &valid.token);
 	let stage_dir = format!("{}/Downloads/{}", p.base, &valid.token);
 	fs::remove_dir_all(&stage_dir).ok();
-	p.db(1, &format!("P2P: all peer sources failed for grant {} ({}); reported p2p_fetch_fail", valid.token, last_err));
+	p.db(1, &format!("P2P: all peer sources failed for grant {} (action {}, {}); reported p2p_fetch_fail", valid.token, valid.aid, last_err));
 }
 
 // Trigger the P2P fetcher for a grant-form deploy command (docs/p2p.md 8.1):
@@ -1359,13 +1373,21 @@ pub fn spawn_fetch(p: &P2P, cmd: &Envelope) {
 	let Some(gv) = grant_val else { return; };
 	let grant: Envelope = match serde_json::from_value(gv.clone()) {
 		Ok(g) => g,
-		Err(err) => { p.db(1, &format!("P2P: unable to parse the deploy grant: {}", err)); return; }
+		Err(err) => {
+			let aid = gv.get("data").and_then(|d| d.get("aid")).and_then(|v| v.as_str()).unwrap_or("unknown");
+			p.db(1, &format!("P2P: unable to parse the deploy grant (action {}): {}", aid, err));
+			return;
+		}
 	};
 	// Requester-side validation (docs/p2p.md 5.3): server-signed, uid matches,
 	// unexpired, token unused, file set well-formed.
 	let valid = match validate_grant(p, &grant, Local::now().timestamp()) {
 		Ok(g) => g,
-		Err(code) => { p.db(1, &format!("P2P: deploy grant rejected ({}); the fetcher will not run", code)); return; }
+		Err(code) => {
+			let aid = grant.data.as_ref().and_then(|d| d.get("aid")).and_then(|v| v.as_str()).unwrap_or("unknown");
+			p.db(1, &format!("P2P: deploy grant rejected (action {}, {}); the fetcher will not run", aid, code));
+			return;
+		}
 	};
 	// Peer sources only (uid != 0); a server-only grant is the seed path.
 	let has_peers = grant.data.as_ref().and_then(|d| d.get("sources")).and_then(|v| v.as_array())
@@ -1374,7 +1396,7 @@ pub fn spawn_fetch(p: &P2P, cmd: &Envelope) {
 	if !has_peers {
 		return;   // seed path: the broker's 10704 push serves it
 	}
-	p.db(3, "P2P: the deploy grant carries peer sources; starting the fetcher");
+	p.db(3, &format!("P2P: the deploy grant (action {}) carries peer sources; starting the fetcher", valid.aid));
 	// The walk is blocking (TCP + file I/O); keep it off the async runtime.
 	let p2 = p.clone();
 	thread::spawn(move || {
@@ -1476,7 +1498,6 @@ mod tests {
 			resp_topic: String::new(),
 			events_topic: String::new(),
 			ring,
-			debug: false,
 			log: Arc::new(|_lvl, _msg| {}),
 			handle: tokio::runtime::Handle::current(),
 		}
@@ -1671,6 +1692,46 @@ mod tests {
 		assert!(log.contains("echo hello && ls"), "log: {}", log);
 		assert!(log.contains("hello"), "log: {}", log);
 		assert!(log.contains("tool"), "log: {}", log);   // ls output
+		let _ = fs::remove_dir_all(&home);
+	}
+
+	// The deploy-action events carry the Action ID: the client log must let an
+	// operator correlate a line with the specific action (the grant's aid).
+	#[tokio::test]
+	async fn run_action_logs_action_id() {
+		let home = format!("/tmp/luminum_p2p_aid_{}", std::process::id());
+		let _ = fs::remove_dir_all(&home);
+		let ring = token_ring_new();
+		let now = Local::now().timestamp();
+		let mut env = grant("42", &uuid4(), now + 300, valid_files(), &SEED);
+		env.data.as_mut().unwrap()["pkgcmd"] = serde_json::json!("echo hi");
+		env.data.as_mut().unwrap()["pkgcmd_secs"] = serde_json::json!(30);
+		sign_envelope(&mut env, &SEED);
+		// A capturing logger: record every message the action emits.
+		let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+		let cap = captured.clone();
+		let ctx = P2P {
+			base: home.clone(),
+			osplat: "Linux",
+			uid: "42".to_string(),
+			seed: SEED,
+			srvpub: pub_of(SEED),
+			mqtt: Arc::new(Mutex::new(None)),
+			connected: Arc::new(AtomicBool::new(false)),
+			resp_topic: String::new(),
+			events_topic: String::new(),
+			ring,
+			log: Arc::new(move |_lvl, msg| { cap.lock().unwrap().push(msg.to_string()); }),
+			handle: tokio::runtime::Handle::current(),
+		};
+		let g = validate_grant(&ctx, &env, now).expect("valid grant");
+		let _ = std::thread::spawn(move || run_action(&ctx, &g, 0)).join().unwrap();
+		let lines = captured.lock().unwrap().clone();
+		let joined = lines.join("\n");
+		assert!(lines.iter().any(|l| l.contains("Running the package command") && l.contains("cmd-123")),
+			"no 'Running the package command' line carrying the action id: {}", joined);
+		assert!(lines.iter().any(|l| l.contains("Action log written") && l.contains("cmd-123")),
+			"no 'Action log written' line carrying the action id: {}", joined);
 		let _ = fs::remove_dir_all(&home);
 	}
 }

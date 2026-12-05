@@ -289,7 +289,7 @@ my $t0 = time();
 my @r = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-123",
-    server_ip => "10.0.0.1", log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, log => sub { },
 );
 check("mint_grant succeeds", $r[0] == 1, $r[1] // "");
 my ($env, $token) = ($r[1], $r[2]);
@@ -344,7 +344,7 @@ my $t1 = time();
 my @rt = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-dt1",
-    server_ip => "10.0.0.1", download_timeout => 600, log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, download_timeout => 600, log => sub { },
 );
 check("mint_grant: a download timeout above the floor extends the grant",
     $rt[0] == 1 && defined $rt[1]->{data}{exp}
@@ -354,7 +354,7 @@ my $t2 = time();
 my @rt2 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-dt2",
-    server_ip => "10.0.0.1", download_timeout => 100, log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, download_timeout => 100, log => sub { },
 );
 check("mint_grant: a download timeout below the floor keeps the 300 s grant",
     $rt2[0] == 1 && defined $rt2[1]->{data}{exp}
@@ -364,7 +364,7 @@ my $t3 = time();
 my @rt3 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-dt3",
-    server_ip => "10.0.0.1", log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, log => sub { },
 );
 check("mint_grant: no download timeout keeps the 300 s grant",
     $rt3[0] == 1 && defined $rt3[1]->{data}{exp}
@@ -386,14 +386,14 @@ check("timeout_secs: undef is undef", !defined Luminum::P2P::timeout_secs(undef)
 @r = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 99, os => "Linux", aid => "cmd-x",
-    server_ip => "10.0.0.1", log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, log => sub { },
 );
 check("mint_grant: no files for the OS fails",
     $r[0] == 0 && ($r[1] // "") =~ /no files attached/, $r[1] // "unexpected success");
 @r = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-x",
-    server_ip => "10.0.0.1", log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, log => sub { },
 );
 # (sanity: the same mint succeeds again - a fresh token each time)
 check("mint_grant: a second mint issues a distinct token",
@@ -401,14 +401,14 @@ check("mint_grant: a second mint issues a distinct token",
 @r = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => "42x", pkgid => 7, os => "Linux", aid => "cmd-x",
-    server_ip => "10.0.0.1", log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, log => sub { },
 );
 check("mint_grant: a malformed UID fails",
     $r[0] == 0 && ($r[1] // "") =~ /missing grant parameters/, $r[1] // "unexpected success");
 @r = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "", aid => "cmd-x",
-    server_ip => "10.0.0.1", log => sub { },
+    server_ip => "10.0.0.1", iport => 10704, log => sub { },
 );
 check("mint_grant: an empty OS fails",
     $r[0] == 0 && ($r[1] // "") =~ /missing grant parameters/, $r[1] // "unexpected success");
@@ -444,7 +444,7 @@ check("fetch_ok: a repeat report does not duplicate holders",
 my @r2 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-2",
-    server_ip => "10.0.0.1", log => $log,
+    server_ip => "10.0.0.1", iport => 10704, log => $log,
 );
 my $token2 = $r2[2];
 Luminum::P2P::on_report($dbh, $contentdbh, 42, {
@@ -460,7 +460,7 @@ check("fetch_ok: a peer source records the peer UID",
 my @r3 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-3",
-    server_ip => "10.0.0.1", log => $log,
+    server_ip => "10.0.0.1", iport => 10704, log => $log,
 );
 my $token3 = $r3[2];
 Luminum::P2P::on_report($dbh, $contentdbh, 99, {
@@ -496,7 +496,7 @@ check("malformed token is ignored (no crash, no holders for UID 42 beyond the tw
 my @r4 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 42, pkgid => 7, os => "Linux", aid => "cmd-4",
-    server_ip => "10.0.0.1", log => $log,
+    server_ip => "10.0.0.1", iport => 10704, log => $log,
 );
 my $token4 = $r4[2];
 Luminum::P2P::on_report($dbh, $contentdbh, 42, {
@@ -546,7 +546,7 @@ sub sel {
     return Luminum::P2P::select_sources(
         contentdbh => $contentdbh, dbh => $dbh, sysdbh => $sysdbh,
         uid => $uid, pkgid => $pkgid, os => "Linux",
-        server_ip => "10.0.0.1", exclude => ($exclude || []), log => sub { },
+        server_ip => "10.0.0.1", iport => 10704, pport => 10464, exclude => ($exclude || []), log => sub { },
     );
 }
 sub peer_uids { my $s = shift; return [ map { $_->{uid} } grep { 0 + $_->{uid} != 0 } @$s ]; }
@@ -598,7 +598,7 @@ $dbh->do("delete from P2PTOKENS where TOKEN = 'aaaa0000-0000-4000-8000-000000000
 my @r5 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 50, pkgid => 20, os => "Linux", aid => "cmd-peer",
-    server_ip => "10.0.0.1", sources => $s1, log => $log,
+    server_ip => "10.0.0.1", iport => 10704, sources => $s1, log => $log,
 );
 check("mint_grant with sources succeeds", $r5[0] == 1, $r5[1] // "");
 my ($env5, $token5) = ($r5[1], $r5[2]);
@@ -630,7 +630,7 @@ check("fetch_ok closes the in-flight progress rows to DONE",
 my @r6 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 50, pkgid => 20, os => "Linux", aid => "cmd-fail",
-    server_ip => "10.0.0.1", sources => $s1, log => $log,
+    server_ip => "10.0.0.1", iport => 10704, sources => $s1, log => $log,
 );
 my $token6 = $r6[2];
 $dbh->do("insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,TS) values (?,?,?,?,?,?,?,now())",
@@ -647,7 +647,7 @@ check("fetch_fail closes the progress rows to FAILED with the reason",
 my @r7 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 50, pkgid => 20, os => "Linux", aid => "cmd-rr1",
-    server_ip => "10.0.0.1",
+    server_ip => "10.0.0.1", iport => 10704,
     sources => [ { uid => 60, ip => "10.0.0.60", port => 10464 }, { uid => 61, ip => "10.0.0.61", port => 10464 }, { uid => 0, ip => "10.0.0.1", port => 10704 } ],
     log => $log,
 );
@@ -683,7 +683,7 @@ check("reroute: the replacement records the root deploy's QID as parent",
 my @r8 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 50, pkgid => 20, os => "Linux", aid => $q1,
-    server_ip => "10.0.0.1",
+    server_ip => "10.0.0.1", iport => 10704,
     sources => [ { uid => 62, ip => "10.0.0.62", port => 10464 }, { uid => 0, ip => "10.0.0.1", port => 10704 } ],
     log => $log,
 );
@@ -706,7 +706,7 @@ check("reroute: the root QID propagates through the chain (not the parent re-rou
 my @r9 = Luminum::P2P::mint_grant(
     contentdbh => $contentdbh, dbh => $dbh, seed => $seed,
     uid => 50, pkgid => 20, os => "Linux", aid => "cmd-seed",
-    server_ip => "10.0.0.1", log => $log,   # no sources: the seed form
+    server_ip => "10.0.0.1", iport => 10704, log => $log,   # no sources: the seed form
 );
 my $tokenC = $r9[2];
 my ($rr3, $rr3why) = Luminum::P2P::reroute($dbh, 50, { event => "p2p_fetch_fail", token => $tokenC, pkgid => 20, srcuid => 0, err => "X" }, "test-sid", $log);

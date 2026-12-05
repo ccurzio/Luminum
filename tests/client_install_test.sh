@@ -272,6 +272,8 @@ def read(p):
 doc = {
     "v": "1.0",
     "server": {"host": host, "port": int(port), "key": key},
+    "ports": {"mport": 8883, "lport": int(port), "iport": 10704, "pport": 10464, "dcport": 10550},
+    "checkin_secs": 300,
     "certificates": {"server": read(scert), "signing": read(gcert)},
 }
 open(out, "w").write(json.dumps(doc, indent=2))
@@ -284,6 +286,11 @@ check "provision: import path taken" \
 check "provision: SHOST from the file" $([ "$(cfgval SHOST "$PROVROOT")" = "prov.install.test" ]; echo $?)
 check "provision: SVRKEY from the file" $([ "$(cfgval SVRKEY "$PROVROOT")" = "svrkeyprov456" ]; echo $?)
 check "provision: SPORT from the file" $([ "$(cfgval SPORT "$PROVROOT")" = "10465" ]; echo $?)
+check "provision: MPORT from the file" $([ "$(cfgval MPORT "$PROVROOT")" = "8883" ]; echo $?)
+check "provision: IPORT from the file" $([ "$(cfgval IPORT "$PROVROOT")" = "10704" ]; echo $?)
+check "provision: PPORT from the file" $([ "$(cfgval PPORT "$PROVROOT")" = "10464" ]; echo $?)
+check "provision: DCPORT from the file" $([ "$(cfgval DCPORT "$PROVROOT")" = "10550" ]; echo $?)
+check "provision: CHECKIN_SECS from the file" $([ "$(cfgval CHECKIN_SECS "$PROVROOT")" = "300" ]; echo $?)
 check "provision: server.crt from the file" \
     $([ -f "$PROVROOT/config/server.crt" ] && cmp -s "$CERT" "$PROVROOT/config/server.crt"; echo $?)
 check "provision: server-signing.crt from the file" \

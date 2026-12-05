@@ -291,7 +291,7 @@ sub _verify_client_msg {
 # (status "offline") only flips CSTATE; a live check-in refreshes the fields
 # and syncs the check-in interval (protocol 7.2).
 sub _on_status {
-	my ($db, $sysdb, $m, $seed, $sid, $topic, $payload, $log, $ssl, $probe_children) = @_;
+	my ($db, $sysdb, $m, $seed, $sid, $topic, $payload, $log, $ssl, $probe_children, $iport, $pport) = @_;
 	my ($uid) = $topic =~ m{^luminum/$sid/(\d+)/status$} or do { $log->("status: unparseable topic $topic"); return; };
 	my $env = eval { JSON::PP->new->utf8->decode($payload) };
 	return unless ref($env) eq "HASH";
@@ -343,8 +343,8 @@ sub _on_status {
 				if ($pdbh) {
 					my @crow = $pdbh->selectrow_array("select CERTOK from STATUS where ID = ?", undef, $uid);
 					$certok = (defined $crow[0] && $crow[0]) ? 1 : 0;
-					$iportok = Luminum::Probe::probe_port($ip, Luminum::Probe::IPORT, $ssl->{cert}, $ssl->{key}, $log);
-					$pportok = Luminum::Probe::probe_port($ip, Luminum::Probe::PPORT, $ssl->{cert}, $ssl->{key}, $log);
+					$iportok = Luminum::Probe::probe_port($ip, $iport, $ssl->{cert}, $ssl->{key}, $log);
+					$pportok = Luminum::Probe::probe_port($ip, $pport, $ssl->{cert}, $ssl->{key}, $log);
 					my $cstate = ($certok && $iportok && $pportok) ? 'OK' : 'WARN';
 					$pdbh->do("update STATUS set IPORTOK = ?, PPORTOK = ?, CSTATE = ? where ID = ?", undef, $iportok, $pportok, $cstate, $uid);
 					$log->("status: UID $uid setup probe: cert=$certok iport=$iportok pport=$pportok -> $cstate");
@@ -683,9 +683,11 @@ sub _action_timeout {
 # the seed path pushes the package files to the target's 10704 in a forked
 # child (the session is blocking and can last as long as the download).
 # $ssl is {cert, key, server_ip} or undef (tests without TLS material);
-# $push_children is an arrayref the worker reaps.
+# $push_children is an arrayref the worker reaps. $iport/$pport are the
+# client's inbound ports (docs/p2p.md 2) from SYSTEM.CONFIG; the grant's
+# source entries and the seed-path push address them.
 sub _pump_outbox {
-	my ($db, $contentdb, $sysdb, $m, $sid, $seed, $cmd_timeout, $depl_timeout, $ssl, $content_root, $push_children, $log) = @_;
+	my ($db, $contentdb, $sysdb, $m, $sid, $seed, $cmd_timeout, $depl_timeout, $ssl, $content_root, $push_children, $log, $iport, $pport) = @_;
 	my $dbh = _dbh($db);
 	my $sth = $dbh->prepare("select ID, TARGET, LUMY, ACTION, DATA, QID, STATUS from COMMANDS where STATUS = 'PENDING' or (STATUS = 'SENT' and DEADLINE is not null and DEADLINE < now()) order by ID asc limit 50");
 	$sth->execute();
@@ -739,6 +741,7 @@ sub _pump_outbox {
 				contentdbh => _dbh($contentdb), dbh => $dbh, sysdbh => _dbh($sysdb),
 				uid => $target, pkgid => $pkgid, os => $os,
 				server_ip => $ssl ? $ssl->{server_ip} : undef,
+				iport => $iport, pport => $pport,
 				exclude => $exclude, log => $log,
 			);
 			# The package's download timeout (docs/p2p.md 13): the grant
@@ -753,6 +756,7 @@ sub _pump_outbox {
 				uid => $target, pkgid => $pkgid, os => $os,
 				aid => $aid,
 				server_ip => $ssl ? $ssl->{server_ip} : undef,
+				iport => $iport,
 				sources => $sources, download_timeout => $download_timeout, log => $log,
 				);
 			unless ($mok) {
@@ -785,12 +789,53 @@ sub _pump_outbox {
 				elsif ($pid == 0) {
 					my ($pok, $perr) = Luminum::P2P::push_grant(
 						grant => $grant, uid => $target, ip => $ip,
+						iport => $iport,
 						seed => $seed,
 						sslcert => $ssl->{cert}, sslprvkey => $ssl->{key},
 						clpubraw => $clpubraw, content_root => $content_root, log => $log,
 						);
-					$log->("outbox: deploy command $id: push session failed: $perr") unless $pok;
-					exit($pok ? 0 : 1);
+					if ($pok) {
+						exit 0;
+					}
+					$log->("outbox: deploy command $id: push session failed: $perr");
+					# The failed push reconfirms the package cannot be
+					# delivered. When the endpoint is recorded as having an
+					# inaccessible data channel port (IPORTOK = 0) or a broken
+					# client certificate (CERTOK = 0), flip this endpoint's
+					# transfer rows to FAILED now - the Action History derives
+					# the endpoint's status from P2PTRANSFERS - instead of
+					# leaving them Waiting until the command times out. A
+					# fresh DB handle: the parent's is in use by the tick loop.
+					my $fdbh = eval { _dbconnect(%{$db->{params}}) };
+					if ($fdbh) {
+						my @srow = $fdbh->selectrow_array("select IPORTOK, CERTOK from STATUS where ID = ?", undef, $target);
+						my $flagged = (defined $srow[0] && !$srow[0]) || (defined $srow[1] && !$srow[1]);
+						if ($flagged) {
+							my $aid = $grant->{data}{aid};
+							my $files = $grant->{data}{files};
+							if (defined $aid && length $aid && ref($files) eq "ARRAY") {
+								my $err = "cannot reach endpoint: $perr";
+								my $ins = $fdbh->prepare(qq{
+									insert into P2PTRANSFERS (AID,UID,FILEID,STATE,RECEIVED,TOTAL,SRCUID,ERR,TS)
+									values (?,?,?, 'FAILED', 0, 0, 0, ?, now())
+									on duplicate key update STATE = 'FAILED', ERR = values(ERR), SRCUID = 0, TS = now()
+								});
+								my $n = 0;
+								for my $file (@$files) {
+									next unless defined $file->{fileid};
+									$ins->execute($aid, $target, 0 + $file->{fileid}, $err)
+										or $log->("outbox: deploy command $id: FAILED transfer row for fileid " . $file->{fileid} . " failed: " . $fdbh->errstr);
+									$n++;
+								}
+								$log->("outbox: deploy command $id: endpoint $target flagged (inaccessible port / broken cert) and push failed; $n transfer row(s) marked FAILED");
+							}
+							$fdbh->disconnect();
+						}
+					}
+					else {
+						$log->("outbox: deploy command $id: push child cannot open a database handle: " . ($@ || DBI->errstr));
+					}
+					exit 1;
 				}
 				else {
 					push @$push_children, $pid;
@@ -975,10 +1020,27 @@ sub _ensure_content_schema {
 #                                               recorded in seed-path grants
 #                                               (docs/p2p.md 3); absent in
 #                                               tests, where no push is made
+#   iport, pport                              - the client's inbound ports
+#                                               (docs/p2p.md 2), read from
+#                                               SYSTEM.CONFIG by the broker
+#                                               (the installer seeds the
+#                                               rows); required - the worker
+#                                               exits when either is missing
 #   log                                       - coderef($msg) for logging
 sub worker {
 	my (%a) = @_;
 	my $log = $a{log} || sub { };
+	# The client's inbound ports (docs/p2p.md 2) are fixed protocol values
+	# seeded by the installer into SYSTEM.CONFIG; the broker reads and
+	# validates them at startup and passes them here. There is no fallback:
+	# a worker without them cannot mint grants or probe endpoints, so it
+	# exits with a clear error instead of guessing.
+	my $iport = $a{iport};
+	my $pport = $a{pport};
+	unless (defined $iport && "$iport" =~ /^\d+$/ && defined $pport && "$pport" =~ /^\d+$/) {
+		$log->("worker: FATAL: iport/pport are missing or invalid (SYSTEM.CONFIG rows IPORT/PPORT - re-run the installer); exiting");
+		exit 1;
+	}
 	my $db = {
 		params => { dbname => $a{dbname}, dbuser => $a{dbuser}, dbpass => $a{dbpass}, dbsock => $a{dbsock}, dbhost => $a{dbhost} },
 		h => undef,
@@ -1016,7 +1078,7 @@ sub worker {
 
 	my $base = "luminum/$a{sid}";
 	$m->subscribe("$base/+/resp",   sub { _on_resp($db, $contentdb, $a{sid}, $_[0], $_[1], $log); });
-	$m->subscribe("$base/+/status", sub { _on_status($db, $sysdb, $m, $a{seed}, $a{sid}, $_[0], $_[1], $log, $ssl, \@probe_children); });
+	$m->subscribe("$base/+/status", sub { _on_status($db, $sysdb, $m, $a{seed}, $a{sid}, $_[0], $_[1], $log, $ssl, \@probe_children, $iport, $pport); });
 	$m->subscribe("$base/+/events", sub { _on_events($db, $contentdb, $a{sid}, $_[0], $_[1], $log); });
 
 	my $schema_ok = 0;
@@ -1063,7 +1125,7 @@ sub worker {
 			}
 			if (time() - $last >= ($a{poll_secs} // 1)) {
 				$last = time();
-				_pump_outbox($db, $contentdb, $sysdb, $m, $a{sid}, $a{seed}, $cmd_timeout, $depl_timeout, $ssl, $a{content_root}, \@push_children, $log);
+				_pump_outbox($db, $contentdb, $sysdb, $m, $a{sid}, $a{seed}, $cmd_timeout, $depl_timeout, $ssl, $a{content_root}, \@push_children, $log, $iport, $pport);
 				# Console-queued deregistrations need the mosquitto
 				# password_file to remove the client's secret; a worker
 				# started without it (tests) skips the pump.

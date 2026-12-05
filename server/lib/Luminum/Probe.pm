@@ -37,11 +37,11 @@ use Luminum::Cert;
 
 our $VERSION = "0.0.1";
 
-# The endpoint's inbound ports the server dials (protocol 2). Mirrors the
-# constants in Luminum::P2P (the seed path) so a probe and a push agree on
-# which port they address.
-use constant IPORT => 10704;
-use constant PPORT => 10464;
+# The endpoint's inbound ports the server dials (protocol 2) are not
+# constants here: the caller passes the port to probe_port, reading IPORT
+# and PPORT from SYSTEM.CONFIG (the installer seeds the rows), so a probe
+# and a push (Luminum::P2P) always address the same ports.
+#
 # The probe's connect/handshake bound. A reachable endpoint answers in well
 # under a second, so a short bound keeps an unreachable or firewalled port
 # from stalling the probe (the probe runs in a forked child, but a wedged

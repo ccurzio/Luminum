@@ -6,23 +6,29 @@
 # Emits the out-of-band provisioning file (config.ini) that ships with a
 # client distribution: a single self-contained JSON document carrying
 # everything a fresh endpoint needs to register and talk to this server -
-# the server host/port, the server key (SKEY), and the two trust-anchor
-# certificates (the TLS server certificate and the Ed25519 signing
-# certificate, protocol 7.1).
+# the server host/port, the server key (SKEY), the server's full port map
+# (MPORT/LPORT/IPORT/PPORT/DCPORT, protocol 2), the check-in interval
+# (CHECKININT, protocol 7.2), and the two trust-anchor certificates (the
+# TLS server certificate and the Ed25519 signing certificate, protocol 7.1).
 #
 # The values are read from this server's own installed state, so the file
 # always matches the running server:
 #   - config/broker.conf  -> database credentials (DBUSER/DBPASS/DBSOCKET/DBHOST)
-#   - SYSTEM.CONFIG       -> SHOST, LPORT, SKEY, SSLCERT
+#   - SYSTEM.CONFIG       -> SHOST, LPORT, SKEY, SSLCERT, MPORT, IPORT, PPORT,
+#                            DCPORT, CHECKININT
 #   - <ssldir>/luminum-ca.crt        (the TLS trust anchor; generate mode)
 #   - <ssldir>/server.crt            (the anchor in import mode, where no
 #                                     in-tree CA exists)
 #   - <ssldir>/server-signing.crt    (dirname of SSLCERT)
 #
-# The client's UID/SID/MQTT credentials and the server signing public key are
-# NOT in this file: they are issued in the signed registration response
-# (protocol 7.1), so a single provisioning file can be shared by every
-# endpoint that registers with this server.
+# The port map tells the client how to talk to the server (MPORT MQTT, LPORT
+# bootstrap/data, DCPORT direct connect) and what to open on the endpoint
+# (IPORT inbound data, PPORT P2P peer); the client stores every value in its
+# config and uses them (the heartbeat runs at checkin_secs). The client's
+# UID/SID/MQTT credentials and the server signing public key are NOT in this
+# file: they are issued in the signed registration response (protocol 7.1),
+# so a single provisioning file can be shared by every endpoint that
+# registers with this server.
 #
 # Usage:
 #   perl mkprovision.pl            # write config.ini to stdout
@@ -58,9 +64,11 @@ Usage: perl mkprovision.pl [--out FILE]
   --out FILE   write the provisioning file to FILE (mode 0600) instead of stdout
   -h, --help   show this help
 
-Reads SHOST/LPORT/SKEY/SSLCERT from this server's SYSTEM.CONFIG and the
-server + signing certificates from the install's ssl/ directory, and emits
-a self-contained config.ini (JSON) for client out-of-band provisioning.
+Reads SHOST/LPORT/SKEY/SSLCERT, the port map (MPORT/LPORT/IPORT/PPORT/
+DCPORT), and the check-in interval (CHECKININT) from this server's
+SYSTEM.CONFIG, plus the server + signing certificates from the install's
+ssl/ directory, and emits a self-contained config.ini (JSON) for client
+out-of-band provisioning.
 USAGE
 	exit 0;
 }
@@ -111,6 +119,22 @@ die "FATAL: SYSTEM.CONFIG is missing LPORT (run the installer)\n" unless defined
 die "FATAL: SYSTEM.CONFIG is missing SKEY (run the installer)\n" unless defined $skey && $skey ne "";
 die "FATAL: SYSTEM.CONFIG is missing SSLCERT (run the installer)\n" unless defined $cert && $cert ne "";
 
+# The client's port map (protocol 2): the server listeners the client dials
+# (MPORT MQTT, DCPORT direct connect) and the endpoint's inbound listeners
+# (IPORT inbound data, PPORT P2P peer). LPORT above is the bootstrap/data
+# listener. All five are seeded by the installer; a missing or invalid row
+# means an incomplete install, so fail loudly rather than emit a file that
+# leaves a client with a wrong port.
+for my $k (qw(MPORT IPORT PPORT DCPORT)) {
+	my $v = $cfg{$k};
+	die "FATAL: SYSTEM.CONFIG is missing $k (run the installer)\n"
+		unless defined $v && $v =~ /^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$/;
+}
+# The check-in interval (protocol 7.2): CHECKININT is minutes; the client
+# heartbeats at this cadence. Default 5 minutes (the installer seed).
+my $checkinint = $cfg{CHECKININT};
+$checkinint = 5 unless defined $checkinint && $checkinint =~ /^[0-9]+$/ && $checkinint > 0;
+
 # --- certificates ------------------------------------------------------------
 my $ssldir = $cert;
 $ssldir =~ s{/[^/]+$}{};   # dirname of SSLCERT
@@ -141,6 +165,19 @@ my $doc = {
 		port => 0 + $lport,
 		key  => $skey,
 	},
+	# The full port map (protocol 2): how the client talks to the server
+	# (mport/lport/dcport) and what it opens on the endpoint (iport/pport).
+	# lport duplicates server.port (the bootstrap/data listener) so the map
+	# is complete in one place.
+	ports => {
+		mport  => 0 + $cfg{MPORT},
+		lport  => 0 + $lport,
+		iport  => 0 + $cfg{IPORT},
+		pport  => 0 + $cfg{PPORT},
+		dcport => 0 + $cfg{DCPORT},
+	},
+	# The heartbeat cadence (protocol 7.2): CHECKININT minutes -> seconds.
+	checkin_secs => 0 + ($checkinint * 60),
 	certificates => {
 		server  => $server_pem,
 		signing => $signing_pem,

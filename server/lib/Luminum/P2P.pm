@@ -47,10 +47,6 @@ our $VERSION = "0.0.1";
 use constant GRANT_SECS => 300;
 # Maximum raw chunk on the data channel (docs/p2p.md 6): 1 MiB.
 use constant CHUNK_SIZE => 1024 * 1024;
-# The client's inbound data port (protocol 2): the seed path.
-use constant IPORT => 10704;
-# The peer listener port (protocol 2, docs/p2p.md 2): the P2P channel.
-use constant PPORT => 10464;
 # Connect/handshake and per-frame I/O bounds for the push session.
 use constant CONNECT_TIMEOUT_SECS => 30;
 use constant IO_TIMEOUT_SECS => 60;
@@ -72,7 +68,12 @@ sub timeout_secs {
 #
 #   mint_grant(contentdbh => ..., dbh => ..., seed => ..., uid => ...,
 #              pkgid => ..., os => ..., aid => ..., server_ip => ...,
-#              sources => \@sources, download_timeout => $secs, log => ...)
+#              iport => ..., sources => \@sources,
+#              download_timeout => $secs, log => ...)
+#
+# $iport is the client's inbound data port (docs/p2p.md 2), read from
+# SYSTEM.CONFIG by the caller (the installer seeds the row); it is the
+# port of the seed-form server source entry.
 #
 # $dbh is the CLIENTS database (P2PTOKENS), $contentdbh the CONTENT
 # database (PKGFILES, FILES). $sources is the ordered source list (the
@@ -92,7 +93,8 @@ sub mint_grant {
 	my $pkgid = $a{pkgid};
 	my $os = $a{os};
 	return (0, "missing grant parameters")
-		unless defined $uid && $uid =~ /^[0-9]+$/ && defined $pkgid && $pkgid =~ /^[0-9]+$/ && defined $os && length $os;
+		unless defined $uid && $uid =~ /^[0-9]+$/ && defined $pkgid && $pkgid =~ /^[0-9]+$/ && defined $os && length $os
+			&& defined $a{iport} && "$a{iport}" =~ /^\d+$/;
 
 	# The grant covers one package revision for one OS: the full per-file
 	# list, so a multi-file package is one grant and one session.
@@ -143,8 +145,8 @@ sub mint_grant {
 	# The ordered source list: the caller's selection (peers + server) or,
 	# when none was supplied, the seed form (the server entry alone).
 	my $sources = (ref($a{sources}) eq "ARRAY" && @{$a{sources}})
-		? [ map { { uid => 0 + $_->{uid}, ip => $_->{ip} // "", port => 0 + ($_->{port} // IPORT) } } @{ $a{sources} } ]
-		: [ { uid => 0, ip => $a{server_ip} // "", port => IPORT } ];
+		? [ map { { uid => 0 + $_->{uid}, ip => $_->{ip} // "", port => 0 + ($_->{port} // $a{iport}) } } @{ $a{sources} } ]
+		: [ { uid => 0, ip => $a{server_ip} // "", port => 0 + $a{iport} } ];
 	my $npeers = scalar grep { 0 + $_->{uid} != 0 } @$sources;
 
 	my %gdata = (
@@ -185,7 +187,12 @@ sub mint_grant {
 #
 #   select_sources(contentdbh => ..., dbh => ..., sysdbh => ..., uid => ...,
 #                  pkgid => ..., os => ..., server_ip => ...,
-#                  exclude => \@uids, log => ...)
+#                  iport => ..., pport => ..., exclude => \@uids, log => ...)
+#
+# $iport/$pport are the client's inbound ports (docs/p2p.md 2), read from
+# SYSTEM.CONFIG by the caller (the installer seeds the rows): the server
+# entry carries $iport, the peer entries carry $pport. Both are required;
+# the function dies when either is missing.
 #
 # A candidate is an endpoint that holds EVERY file in the package's list for
 # the OS (PKGHOLDERS), is live (CSTATE 'OK', not MISSING), advertises the P2P
@@ -205,7 +212,9 @@ sub select_sources {
 	my $uid = $a{uid};
 	my $pkgid = $a{pkgid};
 	my $os = $a{os};
-	my $server = { uid => 0, ip => $a{server_ip} // "", port => IPORT };
+	die "Luminum::P2P::select_sources: iport and pport are required (the client's inbound ports, docs/p2p.md 2)"
+		unless defined $a{iport} && "$a{iport}" =~ /^\d+$/ && defined $a{pport} && "$a{pport}" =~ /^\d+$/;
+	my $server = { uid => 0, ip => $a{server_ip} // "", port => 0 + $a{iport} };
 	my %excl = map { 0 + $_ => 1 } @{ $a{exclude} || [] };
 
 	# The master switch (docs/p2p.md 10): when Disabled the broker mints only
@@ -278,7 +287,7 @@ sub select_sources {
 	}
 	@live = sort { ($last{$a} // 0) <=> ($last{$b} // 0) || $a <=> $b } @live;
 
-	my @peers = map { { uid => $_, ip => $ip{$_}, port => PPORT } }
+	my @peers = map { { uid => $_, ip => $ip{$_}, port => 0 + $a{pport} } }
 		@live[0 .. ($#live < 1 ? $#live : 1)];
 	$log->("p2p: source selection for UID $uid (package $pkgid): " . scalar(@peers) . " peer(s) ["
 		. join(", ", map { $_->{uid} } @peers) . "] + server");
@@ -357,9 +366,13 @@ sub _cert_cn {
 # Push a minted grant to its requester over the requester's inbound data
 # channel (10704) and serve the session (protocol 8.3, 8.4).
 #
-#   push_grant(grant => $env, uid => ..., ip => ..., seed => ...,
+#   push_grant(grant => $env, uid => ..., ip => ..., iport => ..., seed => ...,
 #              sslcert => ..., sslprvkey => ..., clpubraw => ...,
 #              content_root => ..., log => ...)
+#
+# $iport is the client's inbound data port (docs/p2p.md 2), read from
+# SYSTEM.CONFIG by the caller (the installer seeds the row); the session
+# dials $ip:$iport.
 #
 # $seed is the server signing seed (the per-file p2pfetch responses are
 # signed with it; the client verifies them against its SRVPUB).
@@ -378,9 +391,11 @@ sub push_grant {
 	my $token = $grant->{data}{token};
 	my $files = $grant->{data}{files};
 	return (0, "malformed grant") unless ref($files) eq "ARRAY" && @$files;
+	return (0, "missing iport")
+		unless defined $a{iport} && "$a{iport}" =~ /^\d+$/;
 
 	my $s = IO::Socket::SSL->new(
-		PeerAddr => "$ip:" . IPORT,
+		PeerAddr => "$ip:" . $a{iport},
 		Timeout => CONNECT_TIMEOUT_SECS,
 		SSL_cert_file => $a{sslcert},
 		SSL_key_file => $a{sslprvkey},
@@ -394,7 +409,7 @@ sub push_grant {
 	);
 	unless ($s) {
 		my $err = $! || ($IO::Socket::SSL::SSL_ERROR // "unknown TLS error");
-		return (0, "cannot reach $ip:" . IPORT . " ($err)");
+		return (0, "cannot reach $ip:" . $a{iport} . " ($err)");
 	}
 	# Bound the per-frame I/O so a wedged session cannot hang the child.
 	{

@@ -532,6 +532,12 @@ EOF
 		MADDR       => $laddr,
 		MPORT       => "$mport",
 		DCPORT      => "$dcport",
+		# The client's inbound ports (docs/p2p.md 2): fixed protocol
+		# constants - every client binds them, so they are seeded for the
+		# runtime and console to read from CONFIG but are not user-settable
+		# options (unlike lport/dcport above).
+		IPORT       => "10704",
+		PPORT       => "10464",
 		SSLCERT     => $cert,
 		SSLPRVKEY   => $key,
 		SSLPUBKEY   => $pub,
@@ -1320,6 +1326,9 @@ sub migrate_clients_auth {
 # check-in. Pre-existing rows default to 0 (not yet validated), which is
 # correct - an endpoint that has not checked in since the upgrade has not
 # been probed, so it shows WARN (yellow) until its next check-in validates it.
+# DEBUG (debug logging toggle) was added later: the console's per-endpoint
+# toggle flips it and enqueues a core/setdebug command. Pre-existing rows
+# default to 0 (debug off), matching the client's own default.
 #
 sub migrate_clients_status {
 	my ($dbh, $log) = @_;
@@ -1328,6 +1337,7 @@ sub migrate_clients_status {
 		CERTOK  => "CERTOK tinyint(1) NOT NULL DEFAULT 0",
 		IPORTOK => "IPORTOK tinyint(1) NOT NULL DEFAULT 0",
 		PPORTOK => "PPORTOK tinyint(1) NOT NULL DEFAULT 0",
+		DEBUG   => "DEBUG tinyint(1) NOT NULL DEFAULT 0",
 		);
 	my %have = map { $_->[0] => 1 }
 		@{ $dbh->selectall_arrayref(qq{select COLUMN_NAME from information_schema.COLUMNS where TABLE_SCHEMA = 'CLIENTS' and TABLE_NAME = 'STATUS'}) || [] };

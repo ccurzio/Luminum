@@ -60,7 +60,7 @@ use ed25519_dalek::SigningKey;
 use luminum_core::{Envelope, new_envelope, uuid4, is_uuid4, frame_read, frame_write, spki_der, spki_to_raw, fingerprint, sign_envelope, verify_envelope};
 use std::sync::{LazyLock, Mutex};
 
-const VER: &str = "0.2.6";
+const VER: &str = "0.3.0";
 const IPORT: u16 = 10704;
 // The P2P peer listener (docs/p2p.md 2): client<->client file transfer under a
 // server-signed grant. Bound at startup like IPORT; mutual TLS.
@@ -99,6 +99,12 @@ static STOP: AtomicBool = AtomicBool::new(false);
 // Optional log file for service mode (the service has no console, so stdout
 // goes nowhere). When set, dbout() appends each line here as well.
 static LOG_FILE: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+// The single source of truth for debug logging. Set at startup from the
+// -d/--debug flag and the persisted DEBUG config value, and at runtime by the
+// server's core/setdebug command (which also persists it). dbout() reads this
+// at call time, so a server toggle takes effect immediately on every thread.
+static DEBUG: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Install root / paths
@@ -473,13 +479,22 @@ fn verify_cert_sig(tbs: &[u8], sig: &[u8], sig_alg: &[u8], issuer: &CertPubKey) 
 // imported TLS certificates cannot issue from their CA). Returns None when no
 // validated anchor exists.
 fn validate_signing_anchor(signing_pem: &[u8], root_pem: Option<&[u8]>) -> Option<[u8; 32]> {
-	let der = pem_to_der(signing_pem)?;
-	let sign = parse_cert(&der)?;
-	let sign_pub = spki_pubkey(&sign.spki)?;
+	let der = match pem_to_der(signing_pem) {
+		Some(d) => d,
+		None => { dbout(1, "Server signing certificate is not a valid X.509 certificate."); return None; }
+	};
+	let sign = match parse_cert(&der) {
+		Some(c) => c,
+		None => { dbout(1, "Server signing certificate is not a valid X.509 certificate."); return None; }
+	};
+	let sign_pub = match spki_pubkey(&sign.spki) {
+		Some(k) => k,
+		None => { dbout(1, "Server signing certificate is not a valid X.509 certificate."); return None; }
+	};
 	// The signing certificate must be Ed25519.
 	let anchor = match &sign_pub {
 		CertPubKey::Ed25519(k) => *k,
-		_ => return None,
+		_ => { dbout(1, "Server signing certificate is not an Ed25519 certificate."); return None; }
 	};
 	// Anchor validation: chain against the TLS trust root, else a valid
 	// self-signature.
@@ -505,8 +520,10 @@ fn validate_signing_anchor(signing_pem: &[u8], root_pem: Option<&[u8]>) -> Optio
 		}
 	}
 	if trusted {
+		dbout(3, "Server signing certificate validated (trust anchor established).");
 		Some(anchor)
 	} else {
+		dbout(1, "Server signing certificate is not trusted: it neither chains to the server certificate nor is it a valid self-signed certificate.");
 		None
 	}
 }
@@ -515,14 +532,14 @@ fn validate_signing_anchor(signing_pem: &[u8], root_pem: Option<&[u8]>) -> Optio
 // Configuration
 // ---------------------------------------------------------------------------
 
-fn parse_clientconfig(debug: bool) -> HashMap<String, String> {
+fn parse_clientconfig() -> HashMap<String, String> {
 	let mut clientconfig: HashMap<String, String> = HashMap::new();
 
 	if fs::metadata(cfg_path()).is_ok() {
 		let confconn = match Connection::open(cfg_path()) {
 			Ok(confconn) => confconn,
 			Err(err) => {
-				dbout(debug, 1, &format!("Could not open client configuration database: {}", err));
+				dbout(1, &format!("Could not open client configuration database: {}", err));
 				process::exit(1);
 			}
 		};
@@ -546,7 +563,7 @@ fn parse_clientconfig(debug: bool) -> HashMap<String, String> {
 			}
 		}
 	} else {
-		dbout(debug, 1, "Configuration database not found. Run with --setup first.");
+		dbout(1, "Configuration database not found. Run with --setup first.");
 		process::exit(1);
 	}
 	clientconfig
@@ -566,6 +583,32 @@ fn config_delete(key: &str) {
 	confconn.close().unwrap();
 }
 
+// Read the persisted debug flag (the server's last core/setdebug command) from
+// the config DB. Returns false when the config DB does not exist yet or carries
+// no DEBUG key. Silent: this runs at the very start of main(), before the log
+// file is wired up, so it must not log.
+fn persisted_debug() -> bool {
+	if fs::metadata(cfg_path()).is_err() {
+		return false;
+	}
+	let confconn = match Connection::open(cfg_path()) {
+		Ok(c) => c,
+		Err(_) => return false,
+	};
+	let mut stmt = match confconn.prepare("select VALUE from CONFIG where KEY = 'DEBUG'") {
+		Ok(s) => s,
+		Err(_) => return false,
+	};
+	let mut rows = match stmt.query_map(params![], |row| row.get::<_, String>(0)) {
+		Ok(r) => r,
+		Err(_) => return false,
+	};
+	match rows.next() {
+		Some(Ok(v)) => v == "1",
+		_ => false,
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Client keypair (protocol §3.1)
 // ---------------------------------------------------------------------------
@@ -573,7 +616,7 @@ fn config_delete(key: &str) {
 /// Load the client's Ed25519 keypair from the config DB, generating and
 /// persisting a new one if absent or corrupt (CLPPRV = base64 32-byte
 /// seed, CLPPUB = base64 raw public key, FPNT = fingerprint).
-fn client_keypair(debug: bool, ccfg: &HashMap<String, String>) -> ([u8; 32], [u8; 32]) {
+fn client_keypair(ccfg: &HashMap<String, String>) -> ([u8; 32], [u8; 32]) {
 	if let (Some(prv), Some(pubk)) = (ccfg.get("CLPPRV"), ccfg.get("CLPPUB")) {
 		match (base64ct::Base64::decode_vec(prv), base64ct::Base64::decode_vec(pubk)) {
 			(Ok(prv_raw), Ok(pub_raw)) if prv_raw.len() == 32 && pub_raw.len() == 32 => {
@@ -583,7 +626,7 @@ fn client_keypair(debug: bool, ccfg: &HashMap<String, String>) -> ([u8; 32], [u8
 				pubb.copy_from_slice(&pub_raw);
 				return (seed, pubb);
 			}
-			_ => dbout(debug, 1, "Stored client keypair is invalid. Regenerating..."),
+			_ => dbout(1, "Stored client keypair is invalid. Regenerating..."),
 		}
 	}
 	let mut seed = [0u8; 32];
@@ -593,7 +636,7 @@ fn client_keypair(debug: bool, ccfg: &HashMap<String, String>) -> ([u8; 32], [u8
 	config_set("CLPPRV", &base64ct::Base64::encode_string(&seed));
 	config_set("CLPPUB", &base64ct::Base64::encode_string(&pubb));
 	config_set("FPNT", &fingerprint(&pubb));
-	dbout(debug, 3, "Generated new client signing keypair.");
+	dbout(3, "Generated new client signing keypair.");
 	(seed, pubb)
 }
 
@@ -611,13 +654,13 @@ fn server_pubkey(ccfg: &HashMap<String, String>) -> Option<[u8; 32]> {
 /// reinstalled client gets a fresh keypair and a fresh UUID, so it
 /// registers as a new endpoint and never collides with the record its
 /// predecessor left behind.
-fn client_uuid(debug: bool, ccfg: &HashMap<String, String>) -> String {
+fn client_uuid(ccfg: &HashMap<String, String>) -> String {
 	if let Some(u) = ccfg.get("CLUUID") {
 		if is_uuid4(u) { return u.clone(); }
 	}
 	let u = uuid4();
 	config_set("CLUUID", &u);
-	dbout(debug, 3, "Generated new client UUID.");
+	dbout(3, "Generated new client UUID.");
 	u
 }
 
@@ -625,25 +668,16 @@ fn client_uuid(debug: bool, ccfg: &HashMap<String, String>) -> String {
 /// the signing certificate distributed out of band (config/server-signing.crt),
 /// which is the bootstrap trust anchor (protocol §7.1). Returns None when no
 /// validated anchor exists.
-fn server_signing_key(debug: bool) -> Option<[u8; 32]> {
+fn server_signing_key() -> Option<[u8; 32]> {
 	let pem = match fs::read(signing_crt_path()) {
 		Ok(p) => p,
 		Err(_) => {
-			dbout(debug, 1, "Server signing certificate not found (config/server-signing.crt); registration requires the trust anchor distributed with the server certificate.");
+			dbout(1, "Server signing certificate not found (config/server-signing.crt); registration requires the trust anchor distributed with the server certificate.");
 			return None;
 		}
 	};
 	let rootpem = fs::read(crt_path()).ok();
-	match validate_signing_anchor(&pem, rootpem.as_deref()) {
-		Some(k) => {
-			dbout(debug, 3, "Server signing certificate validated (trust anchor established).");
-			Some(k)
-		}
-		None => {
-			dbout(debug, 1, "Server signing certificate is not trusted: it neither chains to the server certificate nor is it a valid self-signed certificate.");
-			None
-		}
-	}
+	validate_signing_anchor(&pem, rootpem.as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -730,7 +764,7 @@ fn csr_tbs(spki: &[u8]) -> Vec<u8> {
 	der_tlv(0x30, &tbs)
 }
 
-fn tls_keypair_csr(debug: bool) -> Result<String, String> {
+fn tls_keypair_csr() -> Result<String, String> {
 	use aws_lc_rs::encoding::AsDer;
 	use aws_lc_rs::rand::SystemRandom;
 	use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, KeyPair};
@@ -744,14 +778,14 @@ fn tls_keypair_csr(debug: bool) -> Result<String, String> {
 		Some(k) => k,
 		None => {
 			if Path::new(&client_key_path()).exists() {
-				dbout(debug, 1, "Stored client TLS key is unreadable; generating a new keypair (the stored certificate, if any, will no longer match it).");
+				dbout(1, "Stored client TLS key is unreadable; generating a new keypair (the stored certificate, if any, will no longer match it).");
 			}
 			let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
 				.map_err(|e| format!("unable to generate the client TLS keypair: {}", e))?;
 			let path = client_key_path();
 			fs::write(&path, der_to_pem(doc.as_ref(), "PRIVATE KEY").as_bytes())
 				.map_err(|e| format!("unable to save the client TLS key: {}", e))?;
-			dbout(debug, 3, "Generated the client TLS keypair (config/client.key).");
+			dbout(3, "Generated the client TLS keypair (config/client.key).");
 			EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref())
 				.map_err(|e| format!("unable to load the generated client TLS keypair: {}", e))?
 		}
@@ -783,7 +817,7 @@ fn tls_keypair_csr(debug: bool) -> Result<String, String> {
 // checking it parses and carries this endpoint's TLS public key - a
 // certificate for a different key would be useless on the P2P channel and
 // indicates a server/client desync worth surfacing.
-fn store_client_cert(debug: bool, cert_pem: &str) -> Result<(), String> {
+fn store_client_cert(cert_pem: &str) -> Result<(), String> {
 	use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, KeyPair};
 
 	let der = pem_to_der(cert_pem.as_bytes())
@@ -806,7 +840,7 @@ fn store_client_cert(debug: bool, cert_pem: &str) -> Result<(), String> {
 	}
 	let path = client_crt_path();
 	fs::write(&path, cert_pem.as_bytes()).map_err(|e| format!("unable to save the client certificate: {}", e))?;
-	dbout(debug, 3, "Client TLS certificate stored (config/client.crt).");
+	dbout(3, "Client TLS certificate stored (config/client.crt).");
 	Ok(())
 }
 
@@ -814,12 +848,12 @@ fn store_client_cert(debug: bool, cert_pem: &str) -> Result<(), String> {
 // path for endpoints registered before P2P. Sent at startup when the
 // endpoint is registered but has no client certificate on file. One-shot:
 // a failure is logged and retried on the next start.
-fn certrenew_with_server(debug: bool, ccfg: &HashMap<String, String>) {
+fn certrenew_with_server(ccfg: &HashMap<String, String>) {
 	let uid = match ccfg.get("UID") { Some(u) => u.clone(), None => return };
-	let (seed, pubb) = client_keypair(debug, ccfg);
-	let csr = match tls_keypair_csr(debug) {
+	let (seed, pubb) = client_keypair(ccfg);
+	let csr = match tls_keypair_csr() {
 		Ok(c) => c,
-		Err(err) => { dbout(debug, 2, &format!("Client TLS certificate re-issue skipped: {}", err)); return; }
+		Err(err) => { dbout(2, &format!("Client TLS certificate re-issue skipped: {}", err)); return; }
 	};
 	let data = serde_json::json!({
 		"fingerprint": fingerprint(&pubb),
@@ -833,7 +867,7 @@ fn certrenew_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 	let (server_host, server_port) = match (ccfg.get("SHOST"), ccfg.get("SPORT")) {
 		(Some(h), Some(p)) => (h.as_str(), p.as_str()),
 		_ => {
-			dbout(debug, 1, "Certificate re-issue skipped: no bootstrap address on file (SHOST/SPORT); will retry on the next start.");
+			dbout(1, "Certificate re-issue skipped: no bootstrap address on file (SHOST/SPORT); will retry on the next start.");
 			return;
 		}
 	};
@@ -841,38 +875,38 @@ fn certrenew_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 	match server_send_once(server_host, server_port, &crt_path(), &msg) {
 		Ok(response) => {
 			if response.action != "certrenew" {
-				dbout(debug, 1, "Unexpected response to certificate re-issue request.");
+				dbout(1, "Unexpected response to certificate re-issue request.");
 				return;
 			}
 			// The response must be signed by the validated server signing
 			// key (bootstrap trust anchor, protocol §7.1).
-			let anchor = match server_signing_key(debug) {
+			let anchor = match server_signing_key() {
 				Some(k) => k,
 				None => return,
 			};
 			if !verify_envelope(&response, &anchor) {
-				dbout(debug, 1, "MSG_AUTH_FAIL: certificate re-issue response signature verification failed.");
+				dbout(1, "MSG_AUTH_FAIL: certificate re-issue response signature verification failed.");
 				return;
 			}
 			if response.status != "OK" {
-				dbout(debug, 2, &format!("Client TLS certificate re-issue failed: {} {}", response.status, response.err.unwrap_or_default()));
+				dbout(2, &format!("Client TLS certificate re-issue failed: {} {}", response.status, response.err.unwrap_or_default()));
 				return;
 			}
 			let b64cert = match response.data.as_ref().and_then(|d| d.get("clientcert")).and_then(|v| v.as_str()) {
 				Some(b) => b,
-				None => { dbout(debug, 1, "Certificate re-issue response did not include a certificate."); return; }
+				None => { dbout(1, "Certificate re-issue response did not include a certificate."); return; }
 			};
 			match base64ct::Base64::decode_vec(b64cert) {
 				Ok(raw) => {
 					let pem = String::from_utf8_lossy(&raw).into_owned();
-					if let Err(err) = store_client_cert(debug, &pem) {
-						dbout(debug, 1, &format!("Client TLS certificate not stored: {}", err));
+					if let Err(err) = store_client_cert(&pem) {
+						dbout(1, &format!("Client TLS certificate not stored: {}", err));
 					}
 				}
-				Err(_) => dbout(debug, 1, "Client TLS certificate in the re-issue response is not valid base64."),
+				Err(_) => dbout(1, "Client TLS certificate in the re-issue response is not valid base64."),
 			}
 		}
-		Err(err) => dbout(debug, 2, &format!("Unable to send certificate re-issue to server: {}", err)),
+		Err(err) => dbout(2, &format!("Unable to send certificate re-issue to server: {}", err)),
 	}
 }
 
@@ -883,16 +917,16 @@ fn certrenew_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 // A hostname may resolve to several addresses (e.g. both IPv6 and IPv4);
 // dial each in turn so a family the broker does not listen on cannot wedge
 // the connection.
-fn connect_any(addrs: &[SocketAddr], debug: bool) -> Result<TcpStream, Box<dyn Error>> {
+fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream, Box<dyn Error>> {
 	let mut last_err = String::new();
 	for addr in addrs {
 		match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
 			Ok(sconn) => {
-				dbout(debug, 4, &format!("Connected to Luminum server at {}", addr));
+				dbout(4, &format!("Connected to Luminum server at {}", addr));
 				return Ok(sconn);
 			}
 			Err(err) => {
-				dbout(debug, 4, &format!("Connection to Luminum server failed ({}): {}", addr, err));
+				dbout(4, &format!("Connection to Luminum server failed ({}): {}", addr, err));
 				last_err = err.to_string();
 			}
 		}
@@ -900,7 +934,7 @@ fn connect_any(addrs: &[SocketAddr], debug: bool) -> Result<TcpStream, Box<dyn E
 	Err(last_err.into())
 }
 
-fn server_connect(server_host: &str, server_port: &str, cert_path: &str, debug: bool) -> Result<TlsStream<TcpStream>, Box<dyn Error>> {
+fn server_connect(server_host: &str, server_port: &str, cert_path: &str) -> Result<TlsStream<TcpStream>, Box<dyn Error>> {
 	let server_addr_str = format!("{}:{}", server_host, server_port);
 	let server_addrs: Vec<SocketAddr> = server_addr_str.to_socket_addrs()?.collect();
 	if server_addrs.is_empty() {
@@ -908,11 +942,11 @@ fn server_connect(server_host: &str, server_port: &str, cert_path: &str, debug: 
 	}
 
 	let sconn = loop {
-		match connect_any(&server_addrs, debug) {
+		match connect_any(&server_addrs) {
 			Ok(sconn) => break sconn,
 			Err(err) => {
-				dbout(debug, 2, &format!("Connection to Luminum server failed: {}", err));
-				dbout(debug, 4, "Retrying connection in 30 seconds...");
+				dbout(2, &format!("Connection to Luminum server failed: {}", err));
+				dbout(4, "Retrying connection in 30 seconds...");
 				// Interruptible sleep: poll STOP every second so a service
 				// stop (or Ctrl+C) is honored promptly instead of after the
 				// full 30s. A stop request aborts the registration attempt.
@@ -941,8 +975,8 @@ fn server_connect(server_host: &str, server_port: &str, cert_path: &str, debug: 
 	Ok(server_stream)
 }
 
-fn server_send(server_host: &str, server_port: &str, cert_path: &str, message: &Envelope, debug: bool) -> Result<Envelope, Box<dyn Error>> {
-	let mut stream = server_connect(server_host, server_port, cert_path, debug)?;
+fn server_send(server_host: &str, server_port: &str, cert_path: &str, message: &Envelope) -> Result<Envelope, Box<dyn Error>> {
+	let mut stream = server_connect(server_host, server_port, cert_path)?;
 	frame_write(&mut stream, message)?;
 	let response = frame_read(&mut stream)?;
 	Ok(response)
@@ -952,26 +986,26 @@ fn server_send(server_host: &str, server_port: &str, cert_path: &str, message: &
 // Registration / check-in
 // ---------------------------------------------------------------------------
 
-fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
+fn register_with_server(ccfg: &HashMap<String, String>) {
 	let endpointname = gethostname().to_string_lossy().into_owned();
 	let ip_address = local_ip().map(|a| a.to_string()).unwrap_or_default();
-	let (seed, pubb) = client_keypair(debug, ccfg);
+	let (seed, pubb) = client_keypair(ccfg);
 
 	// Client TLS CSR (protocol §7.1 v1.1): the server signs it into the
 	// endpoint's P2P channel certificate at registration. A failure here
 	// does not block registration - the server completes it without a
 	// clientcert and the client retries via certrenew on a later start.
-	let tls_csr = match tls_keypair_csr(debug) {
+	let tls_csr = match tls_keypair_csr() {
 		Ok(csr) => Some(base64ct::Base64::encode_string(csr.as_bytes())),
 		Err(err) => {
-			dbout(debug, 2, &format!("Client TLS CSR unavailable ({}); the certificate will be requested via certrenew on a later start.", err));
+			dbout(2, &format!("Client TLS CSR unavailable ({}); the certificate will be requested via certrenew on a later start.", err));
 			None
 		}
 	};
 
 	let mut data = serde_json::json!({
 		"hostname": endpointname,
-		"uuid": client_uuid(debug, ccfg),
+		"uuid": client_uuid(ccfg),
 		"serverkey": ccfg.get("SVRKEY").cloned().unwrap_or_default(),
 		"uid": "0",
 		"pubkey": base64ct::Base64::encode_string(spki_der(&pubb).as_slice()),
@@ -993,12 +1027,12 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 	let (server_host, server_port) = match (ccfg.get("SHOST"), ccfg.get("SPORT")) {
 		(Some(h), Some(p)) => (h.as_str(), p.as_str()),
 		_ => {
-			dbout(debug, 1, "Registration skipped: no bootstrap address on file (SHOST/SPORT); will retry on the next start.");
+			dbout(1, "Registration skipped: no bootstrap address on file (SHOST/SPORT); will retry on the next start.");
 			return;
 		}
 	};
 
-	match server_send(server_host, server_port, &crt_path(), &msg, debug) {
+	match server_send(server_host, server_port, &crt_path(), &msg) {
 		Ok(response) => {
 			if response.action == "register" && response.status == "OK" {
 				// Bootstrap trust anchor (protocol §7.1): the server
@@ -1006,12 +1040,12 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 				// certificate, not from the response. The in-band
 				// serverpubkey field is a convenience and is
 				// cross-checked against the anchor; a mismatch is fatal.
-				let anchor = match server_signing_key(debug) {
+				let anchor = match server_signing_key() {
 					Some(k) => k,
 					None => return,
 				};
 				if !verify_envelope(&response, &anchor) {
-					dbout(debug, 1, "MSG_AUTH_FAIL: registration response signature verification failed.");
+					dbout(1, "MSG_AUTH_FAIL: registration response signature verification failed.");
 					return;
 				}
 				if let Some(b64) = response.data.as_ref()
@@ -1022,7 +1056,7 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 					match inband {
 						Some(raw) if raw == anchor => {}
 						_ => {
-							dbout(debug, 1, "MSG_AUTH_FAIL: serverpubkey does not match the signing certificate.");
+							dbout(1, "MSG_AUTH_FAIL: serverpubkey does not match the signing certificate.");
 							return;
 						}
 					}
@@ -1031,9 +1065,9 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 				let data = response.data.as_ref();
 				if let Some(uid) = data.and_then(|d| d.get("uid")).and_then(|v| v.as_str()) {
 					config_set("UID", uid);
-					dbout(debug, 3, &format!("Registration successful. (UID: {})", uid));
+					dbout(3, &format!("Registration successful. (UID: {})", uid));
 				} else {
-					dbout(debug, 1, "Registration response did not include a UID.");
+					dbout(1, "Registration response did not include a UID.");
 				}
 				// MQTT broker credentials (protocol §7.1): the secret is
 				// delivered only in this signed bootstrap response, and the
@@ -1041,24 +1075,24 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 				if let Some(secret) = data.and_then(|d| d.get("mqttsecret")).and_then(|v| v.as_str()) {
 					config_set("MQTTSECRET", secret);
 				} else {
-					dbout(debug, 1, "Registration response did not include an MQTT secret.");
+					dbout(1, "Registration response did not include an MQTT secret.");
 				}
 				if let Some(host) = data.and_then(|d| d.get("mqtthost")).and_then(|v| v.as_str()) {
 					config_set("MQTTHOST", host);
 				} else {
-					dbout(debug, 1, "Registration response did not include an MQTT host.");
+					dbout(1, "Registration response did not include an MQTT host.");
 				}
 				if let Some(port) = data.and_then(|d| d.get("mqttport")).and_then(|v| v.as_str()) {
 					config_set("MQTTPORT", port);
 				} else {
-					dbout(debug, 1, "Registration response did not include an MQTT port.");
+					dbout(1, "Registration response did not include an MQTT port.");
 				}
 				// Luminum Server ID (protocol §4.2): required to build the
 				// MQTT topic tree luminum/{SID}/{UID}/... .
 				if let Some(sid) = data.and_then(|d| d.get("sid")).and_then(|v| v.as_str()) {
 					config_set("SID", sid);
 				} else {
-					dbout(debug, 1, "Registration response did not include a server ID (SID).");
+					dbout(1, "Registration response did not include a server ID (SID).");
 				}
 				// Client TLS certificate (protocol §7.1 v1.1): the server
 				// signed the presented CSR into the P2P channel
@@ -1068,18 +1102,18 @@ fn register_with_server(debug: bool, ccfg: &HashMap<String, String>) {
 					match base64ct::Base64::decode_vec(b64cert) {
 						Ok(raw) => {
 							let pem = String::from_utf8_lossy(&raw).into_owned();
-							if let Err(err) = store_client_cert(debug, &pem) {
-								dbout(debug, 1, &format!("Client TLS certificate not stored: {}", err));
+							if let Err(err) = store_client_cert(&pem) {
+								dbout(1, &format!("Client TLS certificate not stored: {}", err));
 							}
 						}
-						Err(_) => dbout(debug, 1, "Client TLS certificate in the registration response is not valid base64."),
+						Err(_) => dbout(1, "Client TLS certificate in the registration response is not valid base64."),
 					}
 				}
 			} else {
-				dbout(debug, 1, &format!("Registration failed: {} {}", response.status, response.err.unwrap_or_default()));
+				dbout(1, &format!("Registration failed: {} {}", response.status, response.err.unwrap_or_default()));
 			}
 		}
-		Err(err) => dbout(debug, 2, &format!("Unable to send registration to server: {}", err)),
+		Err(err) => dbout(2, &format!("Unable to send registration to server: {}", err)),
 	}
 }
 
@@ -1093,7 +1127,7 @@ fn server_send_once(server_host: &str, server_port: &str, cert_path: &str, messa
 	if server_addrs.is_empty() {
 		return Err("No addresses found for hostname".into());
 	}
-	let mut sconn = connect_any(&server_addrs, false)
+	let mut sconn = connect_any(&server_addrs)
 		.map_err(|err| format!("Connection to Luminum server failed: {}", err))?;
 	// Same I/O bounds as server_connect: a stalled handshake or a silent
 	// server must not hang a one-shot command (deregistration) forever.
@@ -1153,12 +1187,12 @@ fn dereg_probe(shost: &str, sport: &str, uid: &str, seed: &[u8; 32], checkin: u6
 // UUID, new endpoint record). Any other outcome keeps the configuration so
 // the operator can retry. The stored keypair is read, never regenerated: a
 // client whose keypair is lost cannot authenticate a deregistration.
-fn deregister_with_server(debug: bool) {
-	let ccfg = parse_clientconfig(debug);
+fn deregister_with_server() {
+	let ccfg = parse_clientconfig();
 	let uid = match ccfg.get("UID") {
 		Some(u) => u.clone(),
 		None => {
-			dbout(debug, 1, "Endpoint is not registered with the Luminum server. Nothing to deregister.");
+			dbout(1, "Endpoint is not registered with the Luminum server. Nothing to deregister.");
 			process::exit(1);
 		}
 	};
@@ -1170,12 +1204,12 @@ fn deregister_with_server(debug: bool) {
 				seed
 			}
 			_ => {
-				dbout(debug, 1, "Stored client keypair is invalid; cannot authenticate the deregistration.");
+				dbout(1, "Stored client keypair is invalid; cannot authenticate the deregistration.");
 				process::exit(1);
 			}
 		},
 		None => {
-			dbout(debug, 1, "No client signing keypair on file; cannot authenticate the deregistration.");
+			dbout(1, "No client signing keypair on file; cannot authenticate the deregistration.");
 			process::exit(1);
 		}
 	};
@@ -1187,7 +1221,7 @@ fn deregister_with_server(debug: bool) {
 	let (server_host, server_port) = match (ccfg.get("SHOST"), ccfg.get("SPORT")) {
 		(Some(h), Some(p)) => (h.as_str(), p.as_str()),
 		_ => {
-			dbout(debug, 1, "No bootstrap address on file (SHOST/SPORT); cannot authenticate the deregistration.");
+			dbout(1, "No bootstrap address on file (SHOST/SPORT); cannot authenticate the deregistration.");
 			process::exit(1);
 		}
 	};
@@ -1195,36 +1229,36 @@ fn deregister_with_server(debug: bool) {
 	match server_send_once(server_host, server_port, &crt_path(), &msg) {
 		Ok(response) => {
 			if response.action != "unregister" {
-				dbout(debug, 1, "Unexpected response to deregistration request.");
+				dbout(1, "Unexpected response to deregistration request.");
 				process::exit(1);
 			}
 			// The response must be signed by the validated server signing
 			// key (bootstrap trust anchor, protocol §7.1).
-			let anchor = match server_signing_key(debug) {
+			let anchor = match server_signing_key() {
 				Some(k) => k,
 				None => process::exit(1),
 			};
 			if !verify_envelope(&response, &anchor) {
-				dbout(debug, 1, "MSG_AUTH_FAIL: deregistration response signature verification failed.");
+				dbout(1, "MSG_AUTH_FAIL: deregistration response signature verification failed.");
 				process::exit(1);
 			}
 			let already = response.status == "ERR" && response.err.as_deref() == Some("DEACTIVATED");
 			if response.status != "OK" && !already {
-				dbout(debug, 1, &format!("Deregistration failed: {} {}", response.status, response.err.unwrap_or_default()));
+				dbout(1, &format!("Deregistration failed: {} {}", response.status, response.err.unwrap_or_default()));
 				process::exit(1);
 			}
 			// Server-side deactivation confirmed: remove the local
 			// configuration (keypair, UUID, registration, credentials).
 			if let Err(err) = fs::remove_file(cfg_path()) {
-				dbout(debug, 1, &format!("Deregistered on the server, but the local configuration could not be removed: {}", err));
-				dbout(debug, 1, "Remove the configuration database manually to complete the uninstall.");
+				dbout(1, &format!("Deregistered on the server, but the local configuration could not be removed: {}", err));
+				dbout(1, "Remove the configuration database manually to complete the uninstall.");
 				process::exit(1);
 			}
-			dbout(debug, 3, "Endpoint deregistered. Local configuration removed.");
-			dbout(debug, 4, "The next installation will register as a new endpoint.");
+			dbout(3, "Endpoint deregistered. Local configuration removed.");
+			dbout(4, "The next installation will register as a new endpoint.");
 		}
 		Err(err) => {
-			dbout(debug, 1, &format!("Unable to send deregistration to server: {}", err));
+			dbout(1, &format!("Unable to send deregistration to server: {}", err));
 			process::exit(1);
 		}
 	}
@@ -1241,11 +1275,11 @@ fn deregister_with_server(debug: bool) {
 // ---------------------------------------------------------------------------
 
 // Ensure the SENSORS table exists in the client config DB.
-fn ensure_sensors_table(debug: bool) {
+fn ensure_sensors_table() {
 	let conn = match Connection::open(cfg_path()) {
 		Ok(conn) => conn,
 		Err(err) => {
-			dbout(debug, 1, &format!("Could not open the configuration database for the sensor table: {}", err));
+			dbout(1, &format!("Could not open the configuration database for the sensor table: {}", err));
 			return;
 		}
 	};
@@ -1258,19 +1292,19 @@ fn ensure_sensors_table(debug: bool) {
 
 // The sensors currently on file: SID -> (script type, script) for this
 // platform (the SENSORS table stores this client's own pair).
-fn sensor_definitions(debug: bool) -> HashMap<i64, (String, String)> {
+fn sensor_definitions() -> HashMap<i64, (String, String)> {
 	let mut defs: HashMap<i64, (String, String)> = HashMap::new();
 	let conn = match Connection::open(cfg_path()) {
 		Ok(conn) => conn,
 		Err(err) => {
-			dbout(debug, 1, &format!("Could not open the configuration database for sensors: {}", err));
+			dbout(1, &format!("Could not open the configuration database for sensors: {}", err));
 			return defs;
 		}
 	};
 	let mut stmt = match conn.prepare("select SID, LSTYPE, LSCRIPT from SENSORS") {
 		Ok(stmt) => stmt,
 		Err(err) => {
-			dbout(debug, 1, &format!("Could not read the SENSORS table: {}", err));
+			dbout(1, &format!("Could not read the SENSORS table: {}", err));
 			return defs;
 		}
 	};
@@ -1279,7 +1313,7 @@ fn sensor_definitions(debug: bool) -> HashMap<i64, (String, String)> {
 	}) {
 		Ok(rows) => rows,
 		Err(err) => {
-			dbout(debug, 1, &format!("Could not read the SENSORS table: {}", err));
+			dbout(1, &format!("Could not read the SENSORS table: {}", err));
 			return defs;
 		}
 	};
@@ -1318,7 +1352,7 @@ fn sensor_pair_for_this_os(entry: &serde_json::Value) -> Result<Option<(String, 
 // client stores only the pair for its own OS and skips sensors the server
 // did not define for it. Returns an error string for the response envelope,
 // or None when applied.
-fn apply_sensor_config(env: &Envelope, debug: bool) -> Option<String> {
+fn apply_sensor_config(env: &Envelope) -> Option<String> {
 	let list = match env.data.as_ref().and_then(|d| d.get("sensors")).and_then(|v| v.as_array()) {
 		Some(list) => list,
 		None => return Some(String::from("INVALID_DATA")),
@@ -1353,7 +1387,7 @@ fn apply_sensor_config(env: &Envelope, debug: bool) -> Option<String> {
 			return Some(String::from("DB_ERROR"));
 		}
 	}
-	dbout(debug, 3, &format!("sensor definitions applied ({} entries)", defs.len()));
+	dbout(3, &format!("sensor definitions applied ({} sensor(s))", defs.len()));
 	None
 }
 
@@ -1361,14 +1395,28 @@ fn apply_sensor_config(env: &Envelope, debug: bool) -> Option<String> {
 // interval. data.checkin_secs is the interval in seconds; it is persisted
 // (CHECKIN_SECS) so it survives restarts, and applied to the check-in task
 // immediately (the next check-in uses the new cadence).
-fn apply_checkinint(env: &Envelope, checkin_interval: &Arc<AtomicU64>, debug: bool) -> Option<String> {
+fn apply_checkinint(env: &Envelope, checkin_interval: &Arc<AtomicU64>) -> Option<String> {
 	let secs = match env.data.as_ref().and_then(|d| d.get("checkin_secs")).and_then(|v| v.as_u64()) {
 		Some(s) if (1..=86400).contains(&s) => s,
 		_ => return Some(String::from("INVALID_DATA")),
 	};
 	config_set("CHECKIN_SECS", &secs.to_string());
 	checkin_interval.store(secs, Ordering::SeqCst);
-	dbout(debug, 3, &format!("check-in interval set to {}s (server config)", secs));
+	dbout(3, &format!("check-in interval set to {}s (server config)", secs));
+	None
+}
+
+// core/setdebug: the server toggles debug logging. data.debug is a bool; it is
+// persisted (DEBUG) so it survives restarts and applied to the global DEBUG
+// flag immediately.
+fn apply_setdebug(env: &Envelope) -> Option<String> {
+	let on = match env.data.as_ref().and_then(|d| d.get("debug")).and_then(|v| v.as_bool()) {
+		Some(b) => b,
+		None => return Some(String::from("INVALID_DATA")),
+	};
+	config_set("DEBUG", if on { "1" } else { "0" });
+	DEBUG.store(on, Ordering::SeqCst);
+	dbout(3, &format!("debug mode {} (server config)", if on { "enabled" } else { "disabled" }));
 	None
 }
 
@@ -1445,7 +1493,7 @@ async fn run_sensor_script(wstype: &str, script: &str) -> Result<String, Box<dyn
 // on success, {sid, err} on failure (protocol §6.1). Parameter injection
 // (§7.3): the server resolved the final values (defaults merged); the client
 // substitutes each ${name} point in the script.
-async fn run_sensor(sid: i64, params: &HashMap<String, String>, defs: &HashMap<i64, (String, String)>, debug: bool) -> serde_json::Value {
+async fn run_sensor(sid: i64, params: &HashMap<String, String>, defs: &HashMap<i64, (String, String)>) -> serde_json::Value {
 	let (wstype, wscript) = match defs.get(&sid) {
 		Some(def) => def,
 		None => return serde_json::json!({ "sid": sid, "err": "UNKNOWN_SENSOR" }),
@@ -1461,11 +1509,11 @@ async fn run_sensor(sid: i64, params: &HashMap<String, String>, defs: &HashMap<i
 	match tokio::time::timeout(Duration::from_secs(SENSOR_TIMEOUT_SECS), run_sensor_script(wstype, &script)).await {
 		Ok(Ok(output)) => serde_json::json!({ "sid": sid, "output": output }),
 		Ok(Err(err)) => {
-			dbout(debug, 1, &format!("sensor {} failed to run: {}", sid, err));
+			dbout(1, &format!("sensor {} failed to run: {}", sid, err));
 			serde_json::json!({ "sid": sid, "err": "EXEC_ERROR" })
 		}
 		Err(_) => {
-			dbout(debug, 1, &format!("sensor {} timed out after {}s", sid, SENSOR_TIMEOUT_SECS));
+			dbout(1, &format!("sensor {} timed out after {}s", sid, SENSOR_TIMEOUT_SECS));
 			serde_json::json!({ "sid": sid, "err": "TIMEOUT" })
 		}
 	}
@@ -1501,14 +1549,14 @@ fn cond_compare(out: &str, op: &str, value: &str) -> bool {
 // leaf whose sensor is unknown to the endpoint or fails to run evaluates
 // false, so the endpoint stays silent rather than answering a query it
 // cannot filter.
-async fn eval_condition(node: &serde_json::Value, defs: &HashMap<i64, (String, String)>, debug: bool) -> bool {
+async fn eval_condition(node: &serde_json::Value, defs: &HashMap<i64, (String, String)>) -> bool {
 	if let Some(logic) = node.get("logic").and_then(|v| v.as_str()) {
 		let (left, right) = match (node.get("left"), node.get("right")) {
 			(Some(l), Some(r)) => (l, r),
 			_ => return false,
 		};
-		let l = Box::pin(eval_condition(left, defs, debug)).await;
-		let r = Box::pin(eval_condition(right, defs, debug)).await;
+		let l = Box::pin(eval_condition(left, defs)).await;
+		let r = Box::pin(eval_condition(right, defs)).await;
 		return if logic == "AND" { l && r } else { l || r };
 	}
 	let sid = match node.get("sid").and_then(|v| v.as_i64()) {
@@ -1529,10 +1577,10 @@ async fn eval_condition(node: &serde_json::Value, defs: &HashMap<i64, (String, S
 			if let Some(s) = v.as_str() { params.insert(k.clone(), s.to_string()); }
 		}
 	}
-	match run_sensor(sid, &params, defs, debug).await.get("output").and_then(|v| v.as_str()) {
+	match run_sensor(sid, &params, defs).await.get("output").and_then(|v| v.as_str()) {
 		Some(out) => cond_compare(out, &op, &value),
 		None => {
-			dbout(debug, 3, &format!("condition sensor {} did not run; treating as non-matching", sid));
+			dbout(3, &format!("condition sensor {} did not run; treating as non-matching", sid));
 			false
 		}
 	}
@@ -1547,7 +1595,7 @@ async fn eval_condition(node: &serde_json::Value, defs: &HashMap<i64, (String, S
 // that evaluates false on this endpoint, a NO_MATCH answer is returned
 // (data.qid echoed, no results): the server records it so it knows this
 // endpoint processed the query (§7.3).
-async fn apply_query(env: &Envelope, uid: &str, debug: bool) -> Option<Envelope> {
+async fn apply_query(env: &Envelope, uid: &str) -> Option<Envelope> {
 	let (qid, sensors) = match env.data.as_ref() {
 		Some(d) => {
 			let qid = match d.get("qid").and_then(|v| v.as_str()).filter(|q| is_uuid4(q)) {
@@ -1561,13 +1609,13 @@ async fn apply_query(env: &Envelope, uid: &str, debug: bool) -> Option<Envelope>
 		}
 		None => return Some(query_err(uid, None, "INVALID_DATA")),
 	};
-	let defs = sensor_definitions(debug);
+	let defs = sensor_definitions();
 	// Condition filtering (§7.3): before running any retrieve sensor, an
 	// endpoint on which the tree evaluates false answers NO_MATCH (no
 	// results) so the server knows it processed the query.
 	if let Some(conds) = env.data.as_ref().and_then(|d| d.get("conditions")) {
-		if !eval_condition(conds, &defs, debug).await {
-			dbout(debug, 3, &format!("query {} conditions not met on this endpoint; answering NO_MATCH", qid));
+		if !eval_condition(conds, &defs).await {
+			dbout(3, &format!("query {} conditions not met on this endpoint; answering NO_MATCH", qid));
 			return Some(query_no_match(uid, &qid));
 		}
 	}
@@ -1607,7 +1655,7 @@ async fn apply_query(env: &Envelope, uid: &str, debug: bool) -> Option<Envelope>
 			results.push(serde_json::json!({ "sid": sid, "err": "INVALID_DATA" }));
 			continue;
 		}
-		let result = run_sensor(sid, &params, &defs, debug).await;
+		let result = run_sensor(sid, &params, &defs).await;
 		if result.get("output").is_some() {
 			ok_count += 1;
 		}
@@ -1622,7 +1670,7 @@ async fn apply_query(env: &Envelope, uid: &str, debug: bool) -> Option<Envelope>
 	if payload.len() > 65536 {
 		let mut oob = new_envelope("client", uid, "core", "answer", "ERR", Some(serde_json::json!({ "qid": qid })));
 		oob.err = Some(String::from("OUTPUT_TOO_LARGE"));
-		dbout(debug, 1, &format!("answer for qid {} is {} bytes, over the MQTT limit; reporting OUTPUT_TOO_LARGE", qid, payload.len()));
+		dbout(1, &format!("answer for qid {} is {} bytes, over the MQTT limit; reporting OUTPUT_TOO_LARGE", qid, payload.len()));
 		return Some(oob);
 	}
 	Some(resp)
@@ -1692,19 +1740,26 @@ fn build_checkin(uid: &str, seed: &[u8; 32], checkin: u64) -> Vec<u8> {
 // pre-signed offline LWT; subscribes to its command topic; publishes periodic
 // check-ins on the status topic; and processes incoming commands. Reconnects
 // automatically on failure (poll() re-establishes the connection).
-async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::P2P) {
+async fn mqtt_run(ccfg: HashMap<String, String>, p2p: luminum_p2p::P2P) {
 	use rumqttc::{AsyncClient, ConnectReturnCode, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS, Transport};
 	use std::collections::VecDeque;
 
 	// MQTT connection parameters (protocol §4.1). A missing value means the
 	// control channel cannot start; the client keeps running (IPC, Lumys).
 	let uid = match ccfg.get("UID") { Some(v) => v.clone(), None => return };
-	let sid = match ccfg.get("SID") { Some(v) => v.clone(), None => { dbout(debug, 1, "No server ID (SID) on file; MQTT control channel unavailable."); return; } };
-	let secret = match ccfg.get("MQTTSECRET") { Some(v) => v.clone(), None => { dbout(debug, 1, "No MQTT secret on file; MQTT control channel unavailable."); return; } };
-	let host = match ccfg.get("MQTTHOST") { Some(v) => v.clone(), None => { dbout(debug, 1, "No MQTT host on file; MQTT control channel unavailable."); return; } };
-	let port: u16 = match ccfg.get("MQTTPORT").and_then(|p| p.parse().ok()) { Some(p) => p, None => { dbout(debug, 1, "No valid MQTT port on file; MQTT control channel unavailable."); return; } };
+	let sid = match ccfg.get("SID") { Some(v) => v.clone(), None => { dbout(1, "No server ID (SID) on file; MQTT control channel unavailable."); return; } };
+	let secret = match ccfg.get("MQTTSECRET") { Some(v) => v.clone(), None => { dbout(1, "No MQTT secret on file; MQTT control channel unavailable."); return; } };
+	let host = match ccfg.get("MQTTHOST") { Some(v) => v.clone(), None => { dbout(1, "No MQTT host on file; MQTT control channel unavailable."); return; } };
+	// The registration response's mqttport is the server's live value and
+	// wins; the MPORT provisioned out of band is the fallback for a
+	// response that omits it (protocol §2, §4.1).
+	let port: u16 = match ccfg.get("MQTTPORT").and_then(|p| p.parse().ok())
+		.or_else(|| ccfg.get("MPORT").and_then(|p| p.parse().ok())) {
+		Some(p) => p,
+		None => { dbout(1, "No valid MQTT port on file; MQTT control channel unavailable."); return; }
+	};
 
-	let (seed, _clpub) = client_keypair(debug, &ccfg);
+	let (seed, _clpub) = client_keypair(&ccfg);
 	let srvpub = server_pubkey(&ccfg);
 
 	// Topic tree (protocol §4.2). The client subscribes to its own command
@@ -1736,7 +1791,7 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 	// TLS trust anchor: the server certificate (config/server.crt).
 	let ca = match fs::read(crt_path()) {
 		Ok(c) => c,
-		Err(_) => { dbout(debug, 1, "Server certificate not found (config/server.crt); MQTT control channel unavailable."); return; }
+		Err(_) => { dbout(1, "Server certificate not found (config/server.crt); MQTT control channel unavailable."); return; }
 	};
 
 	let mut mopts = MqttOptions::new(&uid, &host, port);
@@ -1785,6 +1840,7 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 			if !checkin_flag.load(Ordering::SeqCst) { continue; }
 			let payload = build_checkin(&checkin_uid, &checkin_seed, current);
 			let _ = checkin_client.publish(checkin_topic.clone(), QoS::AtMostOnce, true, payload).await;
+			dbout(0, &format!("check-in sent (interval {}s)", current));
 		}
 	});
 
@@ -1797,15 +1853,15 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 	let mut last_probe: Option<Instant> = None;
 	let mut last_verdict: DeregProbe = DeregProbe::Unknown;
 
-	dbout(debug, 3, &format!("MQTT control channel starting ({}:{}, UID {})", host, port, uid));
+	dbout(3, &format!("MQTT control channel starting ({}:{}, UID {})", host, port, uid));
 	loop {
 		match eventloop.poll().await {
 			Ok(Event::Incoming(Packet::ConnAck(_))) => {
 				connected.store(true, Ordering::SeqCst);
-				dbout(debug, 3, &format!("MQTT connected; subscribing to {} command topic(s)", cmd_topics.len()));
+				dbout(3, &format!("MQTT connected; subscribing to {} command topic(s)", cmd_topics.len()));
 				for topic in &cmd_topics {
 					if let Err(err) = client.subscribe(topic, QoS::AtLeastOnce).await {
-						dbout(debug, 1, &format!("MQTT subscribe failed ({}): {}", topic, err));
+						dbout(1, &format!("MQTT subscribe failed ({}): {}", topic, err));
 					}
 				}
 				// Immediate check-in on (re)connect: lets the server see us
@@ -1818,7 +1874,7 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 				// Flush any events queued while the control channel was down
 				// (protocol §9.1): re-publish to the per-UID events topic, then
 				// mark them sent.
-				drain_outqueue(&client, &events_topic, &uid, &seed, debug).await;
+				drain_outqueue(&client, &events_topic, &uid, &seed).await;
 			}
 			Ok(Event::Incoming(Packet::Publish(p))) => {
 				if !cmd_topics.contains(&p.topic) { continue; }
@@ -1826,29 +1882,30 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 				let Ok(env) = serde_json::from_str::<Envelope>(text) else { continue };
 				// Verify the server's signature (protocol §3.3).
 				let Some(srvpub) = &srvpub else {
-					dbout(debug, 1, "No server signing key on file; cannot verify command.");
+					dbout(1, "No server signing key on file; cannot verify command.");
 					continue;
 				};
 				if !verify_envelope(&env, srvpub) {
-					dbout(debug, 1, "MSG_AUTH_FAIL: command signature verification failed.");
+					dbout(1, "MSG_AUTH_FAIL: command signature verification failed.");
 					continue;
 				}
 				// Deduplicate by message id (protocol §9.2).
 				if seen.contains(&env.id) { continue; }
 				seen.push_back(env.id.clone());
 				while seen.len() > 1024 { seen.pop_front(); }
-				dbout(debug, 3, &format!("MQTT command received: lumy={} action={}", env.lumy, env.action));
+				dbout(3, &format!("MQTT command received: lumy={} action={}", env.lumy, env.action));
 				// Apply the command (protocol 6) and build the response
 				// envelope; the response is signed and published on the
 				// per-UID resp topic (the server's worker correlates it back
 				// to the outbox: setgroups/config by action, answers by
 				// data.qid). A query whose conditions do not match on this
 				// endpoint is answered NO_MATCH (§7.3).
-				if let Some(mut resp) = handle_command(&client, &mut cmd_topics, &env, &uid, &sid, &checkin_interval, debug).await {
+				if let Some(mut resp) = handle_command(&client, &mut cmd_topics, &env, &uid, &sid, &checkin_interval).await {
+					dbout(0, &format!("command {} {} -> {}", env.lumy, env.action, resp.status));
 					sign_envelope(&mut resp, &seed);
 					let payload = serde_json::to_vec(&resp).expect("Error: unable to serialize response");
 					if let Err(err) = client.publish(&resp_topic, QoS::AtLeastOnce, false, payload).await {
-						dbout(debug, 1, &format!("MQTT response publish failed: {}", err));
+						dbout(1, &format!("MQTT response publish failed: {}", err));
 					}
 				}
 				// P2P fetcher (docs/p2p.md 8.1): a grant-form deploy whose
@@ -1870,7 +1927,7 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 					// Protocol version, client id, or broker unavailability:
 					// a configuration or broker-state problem, not a
 					// credential revocation - retry as before.
-					dbout(debug, 1, &format!("MQTT connection refused (code {:?}); check credentials.", code));
+					dbout(1, &format!("MQTT connection refused (code {:?}); check credentials.", code));
 					time::sleep(Duration::from_secs(30)).await;
 					continue;
 				}
@@ -1900,18 +1957,18 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 				}
 				match last_verdict {
 					DeregProbe::Gone => {
-						dbout(debug, 1, "MQTT credentials rejected and the server no longer recognizes this endpoint: it has been deregistered. The MQTT control channel will not retry; reinstall or re-provision the client to register a new endpoint.");
+						dbout(1, "MQTT credentials rejected and the server no longer recognizes this endpoint: it has been deregistered. The MQTT control channel will not retry; reinstall or re-provision the client to register a new endpoint.");
 						break;
 					}
 					DeregProbe::Active => {
 						if due {
-							dbout(debug, 1, "MQTT credentials rejected, but the server accepted the bootstrap check-in: the server's MQTT credential store is likely out of sync. Retrying.");
+							dbout(1, "MQTT credentials rejected, but the server accepted the bootstrap check-in: the server's MQTT credential store is likely out of sync. Retrying.");
 						}
 						time::sleep(Duration::from_secs(30)).await;
 					}
 					DeregProbe::Unknown => {
 						if due {
-							dbout(debug, 1, "MQTT credentials rejected and the bootstrap probe reached no verdict. Retrying slowly.");
+							dbout(1, "MQTT credentials rejected and the bootstrap probe reached no verdict. Retrying slowly.");
 						}
 						time::sleep(SLOW_RETRY).await;
 					}
@@ -1919,7 +1976,7 @@ async fn mqtt_run(debug: bool, ccfg: HashMap<String, String>, p2p: luminum_p2p::
 			}
 			Err(err) => {
 				connected.store(false, Ordering::SeqCst);
-				dbout(debug, 2, &format!("MQTT connection error: {} (reconnecting)", err));
+				dbout(2, &format!("MQTT connection error: {} (reconnecting)", err));
 				time::sleep(Duration::from_secs(5)).await;
 			}
 		}
@@ -1940,26 +1997,29 @@ async fn handle_command(
 	uid: &str,
 	sid: &str,
 	checkin_interval: &Arc<AtomicU64>,
-	debug: bool,
 ) -> Option<Envelope> {
 	if env.lumy != "core" {
 		return Some(cmd_error(uid, &env.lumy, &env.action, "UNKNOWN_LUMY"));
 	}
 	match env.action.as_str() {
-		"setgroups" => match apply_setgroups(client, cmd_topics, env, sid, debug).await {
+		"setgroups" => match apply_setgroups(client, cmd_topics, env, sid).await {
 			Some(err) => Some(cmd_error(uid, &env.lumy, &env.action, &err)),
 			None => Some(cmd_ok(uid, &env.lumy, &env.action)),
 		},
-		"setcheckinint" => match apply_checkinint(env, checkin_interval, debug) {
+		"setcheckinint" => match apply_checkinint(env, checkin_interval) {
 			Some(err) => Some(cmd_error(uid, &env.lumy, &env.action, &err)),
 			None => Some(cmd_ok(uid, &env.lumy, &env.action)),
 		},
-		"config" => match apply_sensor_config(env, debug) {
+		"setdebug" => match apply_setdebug(env) {
+			Some(err) => Some(cmd_error(uid, &env.lumy, &env.action, &err)),
+			None => Some(cmd_ok(uid, &env.lumy, &env.action)),
+		},
+		"config" => match apply_sensor_config(env) {
 			Some(err) => Some(cmd_error(uid, &env.lumy, &env.action, &err)),
 			None => Some(cmd_ok(uid, &env.lumy, &env.action)),
 		},
 		// A query whose conditions do not match is answered NO_MATCH (§7.3).
-		"query" => apply_query(env, uid, debug).await,
+		"query" => apply_query(env, uid).await,
 		// The transfer runs on the data channel (10704, docs/p2p.md 3): the
 		// server pushes under the grant embedded in the command's ref, and
 		// the data session reports the outcome (p2p_fetch_ok/fail). The
@@ -2005,7 +2065,6 @@ async fn apply_setgroups(
 	cmd_topics: &mut Vec<String>,
 	env: &Envelope,
 	sid: &str,
-	debug: bool,
 ) -> Option<String> {
 	// data.groups: array of strings, the full replacement list. Each name
 	// must match the charset the server's ACL generation uses
@@ -2036,14 +2095,14 @@ async fn apply_setgroups(
 	for t in &old {
 		if !new.contains(t) {
 			if let Err(err) = client.unsubscribe(t).await {
-				dbout(debug, 1, &format!("MQTT unsubscribe failed ({}): {}", t, err));
+				dbout(1, &format!("MQTT unsubscribe failed ({}): {}", t, err));
 			}
 		}
 	}
 	for t in &new {
 		if !old.contains(t) {
 			if let Err(err) = client.subscribe(t, rumqttc::QoS::AtLeastOnce).await {
-				dbout(debug, 1, &format!("MQTT subscribe failed ({}): {}", t, err));
+				dbout(1, &format!("MQTT subscribe failed ({}): {}", t, err));
 			}
 		}
 	}
@@ -2055,7 +2114,7 @@ async fn apply_setgroups(
 	} else {
 		config_set("GROUPS", &groups.join(","));
 	}
-	dbout(debug, 3, &format!("setgroups applied: {}",
+	dbout(3, &format!("setgroups applied: {}",
 		if groups.is_empty() { String::from("(no groups)") } else { groups.join(",") }));
 	None
 }
@@ -2064,19 +2123,19 @@ async fn apply_setgroups(
 // Local IPC (Lumy channel, port 10461)
 // ---------------------------------------------------------------------------
 
-fn handle_ipc(stream: TcpStream, debug: bool) -> Result<(), Box<dyn Error>> {
+fn handle_ipc(stream: TcpStream) -> Result<(), Box<dyn Error>> {
 	let mut stream = stream;
-	let ccfg = parse_clientconfig(debug);
+	let ccfg = parse_clientconfig();
 	let uid = ccfg.get("UID").cloned().unwrap_or_default();
-	let (seed, clpub) = client_keypair(debug, &ccfg);
+	let (seed, clpub) = client_keypair(&ccfg);
 
 	let env = frame_read(&mut stream)?;
-	dbout(debug, 4, &format!("IPC message from {}: action={}", env.lumy, env.action));
+	dbout(4, &format!("IPC message from {}: action={}", env.lumy, env.action));
 
 	// Lumy traffic is signed with the client's key (§8.2); reject
 	// anything that does not verify.
 	if env.src != "lumy" || !verify_envelope(&env, &clpub) {
-		dbout(debug, 1, &format!("MSG_AUTH_FAIL: IPC message from {} rejected (src={}, signature={})",
+		dbout(1, &format!("MSG_AUTH_FAIL: IPC message from {} rejected (src={}, signature={})",
 			env.lumy, env.src, if verify_envelope(&env, &clpub) { "valid" } else { "invalid" }));
 		let mut resp = new_envelope("client", &uid, &env.lumy, &env.action, "ERR", None);
 		resp.err = Some(if env.src != "lumy" { String::from("INVALID_SRC") } else { String::from("BAD_SIGNATURE") });
@@ -2089,7 +2148,7 @@ fn handle_ipc(stream: TcpStream, debug: bool) -> Result<(), Box<dyn Error>> {
 		// Lumy has no local configuration and is requesting its
 		// configuration set from the server.
 		(_, "newconfig") => {
-			dbout(debug, 4, &format!("Received newconfig request from {} Lumy", env.lumy));
+			dbout(4, &format!("Received newconfig request from {} Lumy", env.lumy));
 			let data = serde_json::json!({
 				"hostname": gethostname().to_string_lossy().into_owned(),
 				"uid": uid
@@ -2099,28 +2158,28 @@ fn handle_ipc(stream: TcpStream, debug: bool) -> Result<(), Box<dyn Error>> {
 			let server_host = ccfg.get("SHOST").cloned().unwrap_or_default();
 			let server_port = ccfg.get("SPORT").cloned().unwrap_or_default();
 
-			match server_send(&server_host, &server_port, &crt_path(), &req, debug) {
+			match server_send(&server_host, &server_port, &crt_path(), &req) {
 				Ok(response) => {
 					// The server's configuration payload must verify
 					// before it is handed to the Lumy.
 					match server_pubkey(&ccfg) {
 						Some(srvpub) if verify_envelope(&response, &srvpub) => {}
 						Some(_) => {
-							dbout(debug, 1, "MSG_AUTH_FAIL: server configuration response failed signature verification.");
+							dbout(1, "MSG_AUTH_FAIL: server configuration response failed signature verification.");
 							let mut resp = new_envelope("client", &uid, &env.lumy.to_lowercase(), "setconfig", "ERR", None);
 							resp.err = Some(String::from("MSG_AUTH_FAIL"));
 							sign_envelope(&mut resp, &seed);
 							frame_write(&mut stream, &resp)?;
 							return Ok(());
 						}
-						None => dbout(debug, 2, "No server signing public key on file; configuration response not verified."),
+						None => dbout(2, "No server signing public key on file; configuration response not verified."),
 					}
 					if response.status == "OK" {
-						dbout(debug, 4, &format!("Configuration received from server for {} Lumy", env.lumy));
+						dbout(4, &format!("Configuration received from server for {} Lumy", env.lumy));
 						let mut resp = new_envelope("client", &uid, &env.lumy.to_lowercase(), "setconfig", "OK", response.data);
 						sign_envelope(&mut resp, &seed);
 						frame_write(&mut stream, &resp)?;
-						dbout(debug, 3, &format!("New configuration sent to {} Lumy", env.lumy));
+						dbout(3, &format!("New configuration sent to {} Lumy", env.lumy));
 					} else {
 						let mut resp = new_envelope("client", &uid, &env.lumy.to_lowercase(), "setconfig", "ERR", None);
 						resp.err = Some(response.err.unwrap_or_else(|| String::from("CONFIG_ERROR")));
@@ -2129,7 +2188,7 @@ fn handle_ipc(stream: TcpStream, debug: bool) -> Result<(), Box<dyn Error>> {
 					}
 				}
 				Err(err) => {
-					dbout(debug, 2, &format!("Failed to send {} configuration request to server: {}", env.lumy, err));
+					dbout(2, &format!("Failed to send {} configuration request to server: {}", env.lumy, err));
 					let mut resp = new_envelope("client", &uid, &env.lumy.to_lowercase(), "setconfig", "ERR", None);
 					resp.err = Some(String::from("SERVER_UNREACHABLE"));
 					sign_envelope(&mut resp, &seed);
@@ -2142,8 +2201,8 @@ fn handle_ipc(stream: TcpStream, debug: bool) -> Result<(), Box<dyn Error>> {
 		// channel is down, alerts are persisted to the local out-queue for
 		// bulk transmission and logged.
 		(_, "alert") => {
-			dbout(debug, 3, &format!("Alert received from {} Lumy", env.lumy));
-			queue_alert(&env, debug);
+			dbout(3, &format!("Alert received from {} Lumy", env.lumy));
+			queue_alert(&env);
 			let mut resp = new_envelope("client", &uid, &env.lumy.to_lowercase(), "alert", "OK", None);
 			sign_envelope(&mut resp, &seed);
 			frame_write(&mut stream, &resp)?;
@@ -2159,14 +2218,14 @@ fn handle_ipc(stream: TcpStream, debug: bool) -> Result<(), Box<dyn Error>> {
 	Ok(())
 }
 
-fn queue_alert(env: &Envelope, debug: bool) {
+fn queue_alert(env: &Envelope) {
 	if let Some(parent) = Path::new(&outq_path()).parent() {
 		fs::create_dir_all(parent).ok();
 	}
 	let conn = match Connection::open(outq_path()) {
 		Ok(conn) => conn,
 		Err(err) => {
-			dbout(debug, 1, &format!("Could not open out-queue database: {}", err));
+			dbout(1, &format!("Could not open out-queue database: {}", err));
 			return;
 		}
 	};
@@ -2194,7 +2253,6 @@ async fn drain_outqueue(
 	events_topic: &str,
 	uid: &str,
 	seed: &[u8; 32],
-	debug: bool,
 ) {
 	let conn = match Connection::open(outq_path()) {
 		Ok(c) => c,
@@ -2228,13 +2286,13 @@ async fn drain_outqueue(
 				flushed += 1;
 			}
 			Err(err) => {
-				dbout(debug, 1, &format!("out-queue flush stopped (publish failed): {}", err));
+				dbout(1, &format!("out-queue flush stopped (publish failed): {}", err));
 				break;
 			}
 		}
 	}
 	if flushed > 0 {
-		dbout(debug, 3, &format!("Flushed {} queued event(s) to the events topic", flushed));
+		dbout(3, &format!("Flushed {} queued event(s) to the events topic", flushed));
 	}
 	conn.close().ok();
 }
@@ -2243,11 +2301,11 @@ async fn drain_outqueue(
 // Lumy discovery and launch
 // ---------------------------------------------------------------------------
 
-fn discover_lumys(debug: bool) -> HashMap<String, String> {
+fn discover_lumys() -> HashMap<String, String> {
 	let mut lumys: HashMap<String, String> = HashMap::new();
 	let modpath = mod_path();
 	if !Path::new(&modpath).is_dir() {
-		dbout(debug, 4, &format!("No modules directory at {}", modpath));
+		dbout(4, &format!("No modules directory at {}", modpath));
 		return lumys;
 	}
 	if let Ok(entries) = fs::read_dir(&modpath) {
@@ -2264,7 +2322,7 @@ fn discover_lumys(debug: bool) -> HashMap<String, String> {
 					let bin_name = bin.file_name().to_string_lossy().to_string();
 					let stem = bin_name.strip_suffix(".exe").unwrap_or(&bin_name).to_lowercase();
 					if bin.path().is_file() && stem == format!("lumy_{}", name).to_lowercase() {
-						dbout(debug, 4, &format!("Found Lumy: {}", name));
+						dbout(4, &format!("Found Lumy: {}", name));
 						lumys.insert(name, bin.path().to_string_lossy().into_owned());
 						break;
 					}
@@ -2275,11 +2333,11 @@ fn discover_lumys(debug: bool) -> HashMap<String, String> {
 	lumys
 }
 
-fn start_lumy(lumy: &str, cmd: &str, debug: bool) {
-	dbout(debug, 0, &format!("Starting \"{}\" Lumy", lumy));
+fn start_lumy(lumy: &str, cmd: &str) {
+	dbout(0, &format!("Starting \"{}\" Lumy", lumy));
 	match Command::new(cmd).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-		Ok(_child) => dbout(debug, 3, &format!("Successfully started \"{}\" Lumy", lumy)),
-		Err(err) => dbout(debug, 1, &format!("Unable to start \"{}\" Lumy: {}", lumy, err)),
+		Ok(_child) => dbout(3, &format!("Successfully started \"{}\" Lumy", lumy)),
+		Err(err) => dbout(1, &format!("Unable to start \"{}\" Lumy: {}", lumy, err)),
 	}
 }
 
@@ -2355,7 +2413,7 @@ fn clientsetup() {
 		}
 	};
 
-	let fpnt = write_client_config(&server, port, &server_key, &cert_pem, signing_pem.as_deref());
+	let fpnt = write_client_config(&server, port, &server_key, &cert_pem, signing_pem.as_deref(), None, None);
 
 	println!("\nLuminum Server: {}", server);
 	println!("Server port: {}", port);
@@ -2373,15 +2431,20 @@ fn clientsetup() {
 // Shared configuration writer (wizard + provisioning import): persists the
 // server trust anchors (TLS cert, and the signing cert when provided), seeds
 // the config DB with the server connection parameters, and generates the
-// client signing keypair + fingerprint (protocol §3.1). Returns the client
-// fingerprint. Both setup paths call this so the on-disk layout they produce
-// cannot drift apart.
+// client signing keypair + fingerprint (protocol §3.1). The port map
+// (MPORT/IPORT/PPORT/DCPORT, protocol §2) and the check-in interval
+// (CHECKIN_SECS, protocol §7.2) are stored when the provisioning file
+// carries them; the wizard passes None and the client keeps its built-in
+// defaults. Returns the client fingerprint. Both setup paths call this so
+// the on-disk layout they produce cannot drift apart.
 fn write_client_config(
 	server: &str,
 	port: u16,
 	server_key: &str,
 	cert_pem: &[u8],
 	signing_pem: Option<&[u8]>,
+	ports: Option<&ProvisionPorts>,
+	checkin_secs: Option<u64>,
 ) -> String {
 	if let Some(parent) = Path::new(&cfg_path()).parent() {
 		fs::create_dir_all(parent).expect("Error: Could not create configuration directory");
@@ -2400,6 +2463,23 @@ fn write_client_config(
 		.expect("Error: Could not insert SPORT into CONFIG table.");
 	confconn.execute("insert into CONFIG (KEY,VALUE) values (?1, ?2)", params!["SVRKEY", server_key])
 		.expect("Error: Could not insert SVRKEY into CONFIG table.");
+	// The server's port map (protocol §2) and check-in interval (§7.2) from
+	// the provisioning file: the client dials MPORT (MQTT) and DCPORT
+	// (direct connect), opens IPORT (inbound data) and PPORT (P2P peer) on
+	// the endpoint, and heartbeats at CHECKIN_SECS. LPORT is the bootstrap
+	// port already stored as SPORT above.
+	if let Some(ports) = ports {
+		for (key, p) in [("MPORT", ports.mport), ("IPORT", ports.iport), ("PPORT", ports.pport), ("DCPORT", ports.dcport)] {
+			if let Some(p) = p {
+				confconn.execute("insert into CONFIG (KEY,VALUE) values (?1, ?2)", params![key, &p.to_string()])
+					.expect("Error: Could not insert port into CONFIG table.");
+			}
+		}
+	}
+	if let Some(secs) = checkin_secs {
+		confconn.execute("insert into CONFIG (KEY,VALUE) values (?1, ?2)", params!["CHECKIN_SECS", &secs.to_string()])
+			.expect("Error: Could not insert CHECKIN_SECS into CONFIG table.");
+	}
 
 	// Client signing keypair + fingerprint (protocol §3.1).
 	let mut seed = [0u8; 32];
@@ -2441,10 +2521,28 @@ struct ProvisionCerts {
 	signing: String,
 }
 
+// The server's port map (protocol §2): the listeners the client dials
+// (mport MQTT, lport bootstrap/data, dcport direct connect) and the inbound
+// listeners it opens on the endpoint (iport data, pport P2P peer). Optional
+// per field for backward compatibility with pre-ports files; a client that
+// does not receive a value keeps the built-in default for it.
+#[derive(Deserialize)]
+struct ProvisionPorts {
+	mport: Option<u16>,
+	lport: Option<u16>,
+	iport: Option<u16>,
+	pport: Option<u16>,
+	dcport: Option<u16>,
+}
+
 #[derive(Deserialize)]
 struct ProvisionFile {
 	v: String,
 	server: ProvisionServer,
+	ports: Option<ProvisionPorts>,
+	// The server's check-in interval in seconds (protocol §7.2): the
+	// heartbeat cadence. Optional for backward compatibility.
+	checkin_secs: Option<u64>,
 	certificates: ProvisionCerts,
 }
 
@@ -2475,38 +2573,61 @@ fn check_cert_validity(label: &str, pem: &str) -> Result<(), String> {
 // Import a provisioning file in place of the interactive wizard. The file is
 // validated fully before anything is written, so a bad file leaves no partial
 // configuration behind. Exits the process on success (mirrors clientsetup).
-fn clientimport(path: &str, debug: bool) {
+fn clientimport(path: &str) {
 	let raw = match fs::read_to_string(path) {
 		Ok(r) => r,
 		Err(err) => {
-			dbout(debug, 1, &format!("Could not read provisioning file {}: {}", path, err));
+			dbout(1, &format!("Could not read provisioning file {}: {}", path, err));
 			process::exit(1);
 		}
 	};
 	let prov: ProvisionFile = match serde_json::from_str(&raw) {
 		Ok(p) => p,
 		Err(err) => {
-			dbout(debug, 1, &format!("Provisioning file {} is not valid JSON: {}", path, err));
+			dbout(1, &format!("Provisioning file {} is not valid JSON: {}", path, err));
 			process::exit(1);
 		}
 	};
 
 	// Version gate (protocol §10): accept the same MAJOR (1.x).
 	if !prov.v.starts_with("1.") {
-		dbout(debug, 1, &format!("Unsupported provisioning file version: {}", prov.v));
+		dbout(1, &format!("Unsupported provisioning file version: {}", prov.v));
 		process::exit(1);
 	}
 	if prov.server.host.trim().is_empty() {
-		dbout(debug, 1, "Provisioning file is missing the server host.");
+		dbout(1, "Provisioning file is missing the server host.");
 		process::exit(1);
 	}
 	if prov.server.port == 0 {
-		dbout(debug, 1, "Provisioning file has an invalid server port.");
+		dbout(1, "Provisioning file has an invalid server port.");
+		process::exit(1);
+	}
+	// The port map (protocol §2): present values must be non-zero, and
+	// ports.lport must agree with server.port (the same bootstrap/data
+	// listener, carried in both places).
+	if let Some(ports) = &prov.ports {
+		for (name, p) in [("mport", ports.mport), ("lport", ports.lport), ("iport", ports.iport), ("pport", ports.pport), ("dcport", ports.dcport)] {
+			if p == Some(0) {
+				dbout(1, &format!("Provisioning file has an invalid {} port.", name));
+				process::exit(1);
+			}
+		}
+		if let Some(lport) = ports.lport {
+			if lport != prov.server.port {
+				dbout(1, "Provisioning file ports.lport does not match the server port.");
+				process::exit(1);
+			}
+		}
+	}
+	// The check-in interval (protocol §7.2): the heartbeat cadence; must be
+	// non-zero when present.
+	if prov.checkin_secs == Some(0) {
+		dbout(1, "Provisioning file has an invalid check-in interval.");
 		process::exit(1);
 	}
 	// SKEY charset (server validates ^[A-Za-z0-9]+$ at registration).
 	if prov.server.key.is_empty() || !prov.server.key.chars().all(|c| c.is_ascii_alphanumeric()) {
-		dbout(debug, 1, "Provisioning file has an invalid server key.");
+		dbout(1, "Provisioning file has an invalid server key.");
 		process::exit(1);
 	}
 	// Both certificates are required: the file must carry everything needed to
@@ -2514,18 +2635,18 @@ fn clientimport(path: &str, debug: bool) {
 	let cert_ok = prov.certificates.server.contains("BEGIN CERTIFICATE");
 	let sign_ok = prov.certificates.signing.contains("BEGIN CERTIFICATE");
 	if !cert_ok || !sign_ok {
-		dbout(debug, 1, "Provisioning file is missing a valid server certificate and/or signing certificate.");
+		dbout(1, "Provisioning file is missing a valid server certificate and/or signing certificate.");
 		process::exit(1);
 	}
 	// An expired certificate leaves a client that cannot connect (server cert)
 	// or register (signing cert), so refuse to import rather than leave a
 	// broken configuration behind.
 	if let Err(msg) = check_cert_validity("server", &prov.certificates.server) {
-		dbout(debug, 1, &msg);
+		dbout(1, &msg);
 		process::exit(1);
 	}
 	if let Err(msg) = check_cert_validity("signing", &prov.certificates.signing) {
-		dbout(debug, 1, &msg);
+		dbout(1, &msg);
 		process::exit(1);
 	}
 
@@ -2535,12 +2656,25 @@ fn clientimport(path: &str, debug: bool) {
 		&prov.server.key,
 		prov.certificates.server.as_bytes(),
 		Some(prov.certificates.signing.as_bytes()),
+		prov.ports.as_ref(),
+		prov.checkin_secs,
 	);
 
-	dbout(debug, 0, "Luminum Client provisioning imported.");
-	dbout(debug, 0, &format!("Luminum Server: {}:{}", prov.server.host, prov.server.port));
-	dbout(debug, 0, &format!("Client fingerprint: {}", fpnt));
-	dbout(debug, 0, "Luminum Client configuration complete.");
+	// Plain, unconditional report: the import's outcome must be visible
+	// (and logged) with or without --debug, identically on every platform.
+	dbplain("Luminum Client provisioning imported.");
+	dbplain(&format!("Luminum Server: {}:{}", prov.server.host, prov.server.port));
+	if let Some(ports) = &prov.ports {
+		if let Some(p) = ports.mport { dbplain(&format!("MQTT port: {}", p)); }
+		if let Some(p) = ports.iport { dbplain(&format!("Inbound data port: {}", p)); }
+		if let Some(p) = ports.pport { dbplain(&format!("P2P peer port: {}", p)); }
+		if let Some(p) = ports.dcport { dbplain(&format!("Direct connect port: {}", p)); }
+	}
+	if let Some(secs) = prov.checkin_secs {
+		dbplain(&format!("Check-in interval: {}s", secs));
+	}
+	dbplain(&format!("Client fingerprint: {}", fpnt));
+	dbplain("Luminum Client configuration complete.");
 	process::exit(0);
 }
 
@@ -2600,7 +2734,10 @@ fn get_os_release() -> String {
 	}
 }
 
-fn dbout(debug: bool, outlvl: i32, output: &str) {
+fn dbout(outlvl: i32, output: &str) {
+	// Debug state is read at call time from the global, so a server-side
+	// setdebug toggle takes effect immediately (see DEBUG above).
+	let debug = DEBUG.load(Ordering::SeqCst);
 	let dateformat = StrftimeItems::new("%Y-%m-%d %H:%M:%S");
 	let current_datetime = Local::now();
 	let formatted_datetime = current_datetime.format_with_items(dateformat).to_string();
@@ -2625,6 +2762,21 @@ fn dbout(debug: bool, outlvl: i32, output: &str) {
 		if let Some(path) = guard.clone() {
 			if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
 				let _ = writeln!(f, "{}", line);
+			}
+		}
+	}
+}
+
+// Unconditional plain report line: printed whether or not debug mode is on
+// and mirrored to the client log. The provisioning import uses it for its
+// success report so the outcome is never silent (a one-shot import has no
+// signal besides the exit code and whatever it prints).
+fn dbplain(output: &str) {
+	println!("{}", output);
+	if let Ok(guard) = LOG_FILE.lock() {
+		if let Some(path) = guard.clone() {
+			if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+				let _ = writeln!(f, "{}", output);
 			}
 		}
 	}
@@ -2748,10 +2900,10 @@ fn run_service() -> bool {
 // Client startup (shared by foreground and service modes)
 // ---------------------------------------------------------------------------
 
-async fn run_client(debug: bool) {
-	dbout(debug, 0, &format!("Starting Luminum Client v{}...", VER));
+async fn run_client() {
+	dbout(0, &format!("Starting Luminum Client v{}...", VER));
 
-	let mut ccfg = parse_clientconfig(debug);
+	let mut ccfg = parse_clientconfig();
 
 	// Register with the server if not yet registered. As a service the client
 	// starts at boot, possibly before the network is up, so a single attempt
@@ -2759,18 +2911,18 @@ async fn run_client(debug: bool) {
 	// succeeds (UID written to the config DB) or the client is told to stop.
 	loop {
 		if ccfg.get("UID").is_some() {
-			dbout(debug, 3, &format!("Endpoint is registered with UID {}", ccfg.get("UID").unwrap()));
+			dbout(3, &format!("Endpoint is registered with UID {}", ccfg.get("UID").unwrap()));
 			break;
 		}
-		dbout(debug, 4, "Endpoint is not registered with the Luminum server. Sending registration request...");
-		register_with_server(debug, &ccfg);
+		dbout(4, "Endpoint is not registered with the Luminum server. Sending registration request...");
+		register_with_server(&ccfg);
 		// Registration writes UID/SID/MQTT* to the config DB on success; the
 		// in-memory snapshot does not reflect that, so re-read it.
-		ccfg = parse_clientconfig(debug);
+		ccfg = parse_clientconfig();
 		if ccfg.get("UID").is_some() {
 			break;
 		}
-		dbout(debug, 2, "Registration did not complete; retrying in 30 seconds...");
+		dbout(2, "Registration did not complete; retrying in 30 seconds...");
 		for _ in 0..30 {
 			if STOP.load(Ordering::SeqCst) {
 				break;
@@ -2786,8 +2938,8 @@ async fn run_client(debug: bool) {
 	// without a channel certificate on file (fleet upgrade to P2P, or a
 	// registration the server could not certificate) requests a re-issue.
 	if ccfg.get("UID").is_some() && !Path::new(&client_crt_path()).exists() {
-		dbout(debug, 4, "No client TLS certificate on file. Requesting a certificate re-issue...");
-		certrenew_with_server(debug, &ccfg);
+		dbout(4, "No client TLS certificate on file. Requesting a certificate re-issue...");
+		certrenew_with_server(&ccfg);
 	}
 
 	// Re-read the configuration: the re-issue path (above) may have generated
@@ -2796,11 +2948,11 @@ async fn run_client(debug: bool) {
 	// the keypair from this snapshot - a stale one makes each of them
 	// regenerate a fresh keypair, so the LWT would end up signed with a
 	// different key than the one ultimately stored.
-	ccfg = parse_clientconfig(debug);
+	ccfg = parse_clientconfig();
 
 	// Sensor definitions table (protocol §7.3): the home for sensor scripts
 	// pushed by the server in core/config commands.
-	ensure_sensors_table(debug);
+	ensure_sensors_table();
 
 	// The P2P context (docs/p2p.md): the shared state for the 10704 seed
 	// handler, the 10464 serving handler, and the fetcher. The used-token ring
@@ -2811,7 +2963,7 @@ async fn run_client(debug: bool) {
 	// control channel is up) so every data session can publish its reports.
 	let (p2p_uid, p2p_seed, p2p_srvpub) = match (ccfg.get("UID"), server_pubkey(&ccfg)) {
 		(Some(uid), Some(srvpub)) => {
-			let (seed, _pubb) = client_keypair(debug, &ccfg);
+			let (seed, _pubb) = client_keypair(&ccfg);
 			(uid.clone(), seed, srvpub)
 		}
 		_ => (String::new(), [0u8; 32], [0u8; 32]),
@@ -2830,44 +2982,48 @@ async fn run_client(debug: bool) {
 		resp_topic: p2p_resp_topic,
 		events_topic: p2p_events_topic,
 		ring: luminum_p2p::token_ring_new(),
-		debug,
-		log: Arc::new(move |lvl, msg| dbout(debug, lvl, msg)),
+		log: Arc::new(move |lvl, msg| dbout(lvl, msg)),
 		handle: tokio::runtime::Handle::current(),
 	};
 	// Terminal reports fall back to the out-queue when the control channel is
 	// down (protocol 9.1); the client's queue_alert re-publishes on reconnect.
-	luminum_p2p::set_queue_report_hook(Box::new(move |env| queue_alert(env, debug)));
+	luminum_p2p::set_queue_report_hook(Box::new(move |env| queue_alert(env)));
 
 	// MQTT control channel (protocol §4): persistent session, LWT, periodic
 	// check-ins, and command handling. Returns immediately (no-op) when the
-	// client is not yet registered or lacks MQTT parameters.
-	spawn(mqtt_run(debug, ccfg, p2p.clone()));
+	// client is not yet registered or lacks MQTT parameters. A clone goes to
+	// the task: the IPORT/PPORT listener lookups below still read ccfg.
+	spawn(mqtt_run(ccfg.clone(), p2p.clone()));
 
 	// Local IPC listener (Lumy channel)
 	let ipc_addr: SocketAddr = format!("127.0.0.1:{}", LPORT).parse().expect("Invalid IPC socket address");
 	let ipclistener = match TcpListener::bind(ipc_addr) {
 		Ok(l) => {
-			dbout(debug, 3, &format!("Local IPC configured on port {}", LPORT));
+			dbout(3, &format!("Local IPC configured on port {}", LPORT));
 			l
 		}
 		Err(err) => {
-			dbout(debug, 1, &format!("Unable to configure local IPC: {}", err));
+			dbout(1, &format!("Unable to configure local IPC: {}", err));
 			process::exit(1);
 		}
 	};
 
 	// Inbound data listener (server -> client bulk data, protocol §2, §8.3;
 	// the P2P seed path, docs/p2p.md 3). Bound at startup like the IPC
-	// listener; each connection is served on its own thread.
+	// listener; each connection is served on its own thread. The port is the
+	// IPORT provisioned by the server when the file carried one (the server
+	// dials the value it provisioned), else the built-in constant for
+	// wizard-configured clients.
 	let ip_address = local_ip().map(|a| a.to_string()).unwrap_or_default();
-	let data_addr: SocketAddr = format!("{}:{}", ip_address, IPORT).parse().expect("Invalid data socket address");
+	let iport = ccfg.get("IPORT").and_then(|v| v.parse::<u16>().ok()).filter(|&p| p != 0).unwrap_or(IPORT);
+	let data_addr: SocketAddr = format!("{}:{}", ip_address, iport).parse().expect("Invalid data socket address");
 	let datalistener = match TcpListener::bind(data_addr) {
 		Ok(l) => {
-			dbout(debug, 3, &format!("Incoming data connection configured on port {}", IPORT));
+			dbout(3, &format!("Incoming data connection configured on port {}", iport));
 			l
 		}
 		Err(err) => {
-			dbout(debug, 1, &format!("Unable to configure incoming data connection: {}", err));
+			dbout(1, &format!("Unable to configure incoming data connection: {}", err));
 			process::exit(1);
 		}
 	};
@@ -2876,7 +3032,6 @@ async fn run_client(debug: bool) {
 	// dropped until the endpoint is certificated.
 	let p2p_cfg = luminum_p2p::acceptor_config(&p2p);
 	let p2p_cfg_peer = p2p_cfg.clone();
-	let dbc = debug;
 	let p2p_data = p2p.clone();
 	thread::spawn(move || {
 		for stream in datalistener.incoming() {
@@ -2887,12 +3042,12 @@ async fn run_client(debug: bool) {
 						if let Some(cfg) = cfg {
 							luminum_p2p::handle_data_session(&p, stream, cfg);
 						} else {
-							dbout(dbc, 2, "Data channel connection dropped: no client TLS certificate on file (the P2P channel is unavailable until the endpoint is certificated).");
+							dbout(2, "Data channel connection dropped: no client TLS certificate on file (the P2P channel is unavailable until the endpoint is certificated).");
 						}
 					});
 				}
 				Err(err) => {
-					dbout(dbc, 2, &format!("Error establishing data connection: {}", err));
+					dbout(2, &format!("Error establishing data connection: {}", err));
 				}
 			}
 		}
@@ -2901,20 +3056,22 @@ async fn run_client(debug: bool) {
 	// P2P peer listener (client<->client file transfer, docs/p2p.md 2, 8.1;
 	// protocol 8.4). Bound at startup like the data listener; this endpoint
 	// serves a peer's grant (handle_peer_session). The 1-concurrent-session
-	// gate is shared across all peer connections.
-	let peer_addr: SocketAddr = format!("{}:{}", ip_address, PPORT).parse().expect("Invalid P2P socket address");
+	// gate is shared across all peer connections. The port is the PPORT
+	// provisioned by the server when the file carried one, else the
+	// built-in constant for wizard-configured clients.
+	let pport = ccfg.get("PPORT").and_then(|v| v.parse::<u16>().ok()).filter(|&p| p != 0).unwrap_or(PPORT);
+	let peer_addr: SocketAddr = format!("{}:{}", ip_address, pport).parse().expect("Invalid P2P socket address");
 	let peerlistener = match TcpListener::bind(peer_addr) {
 		Ok(l) => {
-			dbout(debug, 3, &format!("P2P peer connection configured on port {}", PPORT));
+			dbout(3, &format!("P2P peer connection configured on port {}", pport));
 			l
 		}
 		Err(err) => {
-			dbout(debug, 1, &format!("Unable to configure P2P peer connection: {}", err));
+			dbout(1, &format!("Unable to configure P2P peer connection: {}", err));
 			process::exit(1);
 		}
 	};
 	let p2p_serving = Arc::new(AtomicUsize::new(0));
-	let dbc2 = debug;
 	let p2p_peer = p2p.clone();
 	thread::spawn(move || {
 		for stream in peerlistener.incoming() {
@@ -2925,39 +3082,38 @@ async fn run_client(debug: bool) {
 						if let Some(cfg) = cfg {
 							luminum_p2p::handle_peer_session(&p, stream, cfg, serving);
 						} else {
-							dbout(dbc2, 2, "P2P connection dropped: no client TLS certificate on file (the P2P channel is unavailable until the endpoint is certificated).");
+							dbout(2, "P2P connection dropped: no client TLS certificate on file (the P2P channel is unavailable until the endpoint is certificated).");
 						}
 					});
 				}
 				Err(err) => {
-					dbout(dbc2, 2, &format!("Error establishing P2P connection: {}", err));
+					dbout(2, &format!("Error establishing P2P connection: {}", err));
 				}
 			}
 		}
 	});
 
 	// Discover and launch Lumys
-	let lumys = discover_lumys(debug);
+	let lumys = discover_lumys();
 	for (lumy, lpath) in &lumys {
-		start_lumy(lumy, lpath, debug);
+		start_lumy(lumy, lpath);
 		if lumys.len() > 1 { thread::sleep(Duration::from_secs(2)); }
 	}
 
 	// IPC accept loop. Runs on its own thread so the main task can keep
 	// the tokio runtime alive (worker threads run the check-in task).
-	let dbc = debug;
 	thread::spawn(move || {
 		for stream in ipclistener.incoming() {
 			match stream {
 				Ok(stream) => {
 					thread::spawn(move || {
-						if let Err(err) = handle_ipc(stream, dbc) {
-							dbout(dbc, 2, &format!("Error handling IPC connection: {}", err));
+						if let Err(err) = handle_ipc(stream) {
+							dbout(2, &format!("Error handling IPC connection: {}", err));
 						}
 					});
 				}
 				Err(err) => {
-					dbout(dbc, 2, &format!("Error establishing IPC connection: {}", err));
+					dbout(2, &format!("Error establishing IPC connection: {}", err));
 				}
 			}
 		}
@@ -2970,7 +3126,7 @@ async fn run_client(debug: bool) {
 		}
 		time::sleep(Duration::from_secs(1)).await;
 	}
-	dbout(false, 0, "Luminum Client Terminated.");
+	dbout(0, "Luminum Client Terminated.");
 }
 
 // ---------------------------------------------------------------------------
@@ -3004,34 +3160,42 @@ async fn main() {
 		.get_matches();
 
 	let setup = matches.is_present("setup");
-	let debug = matches.is_present("debug");
 	let import = matches.value_of("import");
 	let deregister = matches.is_present("deregister");
 
+	// Debug mode: on when the -d/--debug flag is set or the server last told
+	// this endpoint to run in debug mode (persisted in the config DB by the
+	// core/setdebug command). The server can override this at runtime.
+	DEBUG.store(matches.is_present("debug") || persisted_debug(), Ordering::SeqCst);
+
 	// One-shot configuration modes (exit after running).
 	if setup {
-		dbout(debug, 4, "Starting client setup...");
+		dbout(4, "Starting client setup...");
 		if fs::metadata(cfg_path()).is_err() {
 			clientsetup();
 		} else {
-			dbout(debug, 1, "Client configuration already exists. Aborting.");
+			dbout(1, "Client configuration already exists. Aborting.");
 			process::exit(1);
 		}
 	} else if let Some(path) = import {
-		dbout(debug, 4, "Starting client provisioning import...");
+		// Wire the log file up before the import so the report (success or
+		// failure) is mirrored to <root>/logs/client.log even though the
+		// one-shot path never reaches the client-startup set_log_file().
+		set_log_file();
+		dbout(4, "Starting client provisioning import...");
 		if fs::metadata(cfg_path()).is_err() {
-			clientimport(path, debug);
+			clientimport(path);
 		} else {
-			dbout(debug, 1, "Client configuration already exists. Aborting.");
+			dbout(1, "Client configuration already exists. Aborting.");
 			process::exit(1);
 		}
 	} else if deregister {
-		dbout(debug, 4, "Starting endpoint deregistration...");
+		dbout(4, "Starting endpoint deregistration...");
 		if fs::metadata(cfg_path()).is_err() {
-			dbout(debug, 1, "Client configuration not found. Nothing to deregister.");
+			dbout(1, "Client configuration not found. Nothing to deregister.");
 			process::exit(1);
 		}
-		deregister_with_server(debug);
+		deregister_with_server();
 		process::exit(0);
 	}
 
@@ -3046,10 +3210,10 @@ async fn main() {
 	// Foreground break handler (Ctrl+C).
 	let _ = ctrlc::set_handler(|| {
 		STOP.store(true, Ordering::SeqCst);
-		dbout(false, 0, "Received BREAK signal.");
+		dbout(0, "Received BREAK signal.");
 	});
 
-	run_client(debug).await;
+	run_client().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -3252,7 +3416,7 @@ mod connect_any_tests {
 		let port = listener.local_addr().expect("listener addr").port();
 		let v6: SocketAddr = format!("[::1]:{}", port).parse().expect("parse IPv6 addr");
 		let v4: SocketAddr = format!("127.0.0.1:{}", port).parse().expect("parse IPv4 addr");
-		let mut sconn = connect_any(&[v6, v4], false).expect("must fall back to the IPv4 address");
+		let mut sconn = connect_any(&[v6, v4]).expect("must fall back to the IPv4 address");
 		let (mut peer, _) = listener.accept().expect("accept");
 		sconn.write_all(b"x").expect("write");
 		let mut buf = [0u8; 1];
@@ -3269,6 +3433,6 @@ mod connect_any_tests {
 		drop(listener);
 		let a: SocketAddr = format!("127.0.0.1:{}", port).parse().expect("parse addr");
 		let b: SocketAddr = format!("[::1]:{}", port).parse().expect("parse addr");
-		assert!(connect_any(&[a, b], false).is_err());
+		assert!(connect_any(&[a, b]).is_err());
 	}
 }

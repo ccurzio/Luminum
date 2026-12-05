@@ -421,6 +421,10 @@ Luminum::MQTT::worker(
     cmd_timeout => $cmdtimeout, depl_timeout => $depltimeout,
     passwd_file => $passwdfile, pid_file => $pidfile,
     sslcert => $sslcert, sslprvkey => $sslprvkey, server_ip => $serverip,
+    # The client's inbound ports (docs/p2p.md 2): production reads them
+    # from SYSTEM.CONFIG; the test's scratch DB has no SYSTEM database, so
+    # the driver passes the fixed protocol values directly.
+    iport => 10704, pport => 10464,
     content_root => $contentroot,
     log => sub { print "[worker] $_[0]\n"; },
 );

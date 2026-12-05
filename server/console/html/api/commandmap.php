@@ -36,6 +36,23 @@ function luminum_command_data($groups) {
 	return json_encode(['groups' => array_values($groups)]);
 }
 
+// A setdebug payload: the debug flag as a JSON boolean (the console's toggle
+// sends a bool; 0/1 are accepted for robustness). Returns the normalized
+// bool, or null when the value is not a valid debug flag.
+function luminum_validate_debug($debug) {
+	if (is_bool($debug)) { return $debug; }
+	if ($debug === 1 || $debug === '1') { return true; }
+	if ($debug === 0 || $debug === '0') { return false; }
+	return null;
+}
+
+// The DATA column payload for a setdebug command: the debug flag as a bool,
+// as the client applies it (persisted in its config DB and applied to the
+// global DEBUG flag immediately).
+function luminum_debug_command_data($on) {
+	return json_encode(['debug' => $on]);
+}
+
 // A deploy package ID: a positive integer (the JSON body may carry it as a
 // number or a numeric string). Returns the normalized int, or null when the
 // value is not a valid package ID.

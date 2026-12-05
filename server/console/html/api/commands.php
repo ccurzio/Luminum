@@ -57,7 +57,7 @@ if (!is_array($body)) {
 }
 
 $action = $body['action'] ?? '';
-if ($action !== 'setgroups' && $action !== 'query' && $action !== 'deploy') {
+if ($action !== 'setgroups' && $action !== 'setdebug' && $action !== 'query' && $action !== 'deploy') {
 	json_error('Unknown action: ' . $action, 400);
 }
 
@@ -227,6 +227,54 @@ if ($action === 'setgroups') {
 		'target' => $uid,
 		'action' => 'setgroups',
 		'groups' => $groups,
+	]);
+}
+
+if ($action === 'setdebug') {
+	// Per-UID target that exists and is not deactivated.
+	$uid = luminum_validate_target($body['target'] ?? null);
+	if ($uid === null) {
+		json_error('Invalid target: must be a numeric client ID', 400);
+	}
+
+	$result = api_query($db, "select ID,CSTATE from STATUS where ID = '$uid'", 'CLIENTS');
+	$client = mysqli_fetch_assoc($result);
+	if ($client === null) {
+		json_error('No such client: ' . $uid, 404);
+	}
+	if ($client['CSTATE'] === 'DEACT') {
+		json_error('Client ' . $uid . ' is deactivated', 400);
+	}
+
+	// The debug flag (the console's per-endpoint toggle).
+	$on = luminum_validate_debug($body['debug'] ?? null);
+	if ($on === null) {
+		json_error('Invalid debug: must be a boolean', 400);
+	}
+
+	// The server-side source of truth (STATUS.DEBUG) and the outbox row are
+	// one transaction on the CLIENTS database: the client is told about the
+	// change exactly when the server has recorded it. The client persists the
+	// same value in its config DB, so it survives restarts.
+	$eg_data = mysqli_real_escape_string($db, luminum_debug_command_data($on));
+	$qid = luminum_uuid4();
+	$debugval = $on ? 1 : 0;
+	mysqli_begin_transaction($db);
+	try {
+		api_query($db, "update STATUS set DEBUG = $debugval where ID = '$uid'", 'CLIENTS');
+		api_query($db, "insert into COMMANDS (SID,TARGET,LUMY,ACTION,DATA,QID,USERID,STATUS,CREATED) values ('$eg_sid','$uid','core','setdebug','$eg_data','$qid',$userid_sql,'PENDING',now())", 'CLIENTS');
+		mysqli_commit($db);
+	} catch (mysqli_sql_exception $e) {
+		mysqli_rollback($db);
+		json_error('Query failed: ' . mysqli_error($db), 500);
+	}
+
+	json_out([
+		'ok' => true,
+		'command' => (int)mysqli_insert_id($db),
+		'target' => $uid,
+		'action' => 'setdebug',
+		'debug' => $on,
 	]);
 }
 

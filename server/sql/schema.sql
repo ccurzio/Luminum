@@ -593,7 +593,10 @@ CREATE TABLE IF NOT EXISTS `GROUPS` (
 -- data, 10464 P2P peer) - the ports the server dials it on - which the
 -- broker probes (Luminum::Probe) on every check-in. When any of the three is
 -- 0 the endpoint is not fully set up, so CSTATE is 'WARN' (yellow in the
--- console's Endpoint Status); all three 1 keeps it 'OK' (green).
+-- console's Endpoint Status); all three 1 keeps it 'OK' (green). DEBUG records
+-- whether the endpoint is running in debug logging mode: the console's
+-- per-endpoint toggle flips it and enqueues a core/setdebug command (the
+-- client persists the same value in its config DB, so it survives restarts).
 --
 
 CREATE TABLE IF NOT EXISTS `STATUS` (
@@ -613,6 +616,7 @@ CREATE TABLE IF NOT EXISTS `STATUS` (
   `CERTOK` tinyint(1) NOT NULL DEFAULT 0,
   `IPORTOK` tinyint(1) NOT NULL DEFAULT 0,
   `PPORTOK` tinyint(1) NOT NULL DEFAULT 0,
+  `DEBUG` tinyint(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (`ID`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
